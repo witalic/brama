@@ -1,0 +1,9 @@
+{
+  "name": "brama-testbed",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "@microsoft/eslint-formatter-sarif": "3.1.0",
+    "eslint": "10.16.0"
+  }
+}

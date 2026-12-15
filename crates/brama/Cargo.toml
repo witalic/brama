@@ -1,0 +1,19 @@
+[package]
+name = "brama"
+description = "A gate between coding agents and the main branch of a repository"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MPL-2.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+
+[dev-dependencies]
+brama-testkit = { path = "../brama-testkit" }

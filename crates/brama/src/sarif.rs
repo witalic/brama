@@ -1,0 +1,310 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! SARIF 2.1.0 (section 4).
+
+use serde_json::Value;
+
+use crate::config::Level;
+use crate::finding::{Failure, Finding, Report};
+use crate::paths::Roots;
+
+/// # Errors
+///
+/// Says why the text is not a SARIF report the gate can rely on.
+pub fn parse(text: &str, roots: &Roots) -> Result<Report, String> {
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("it is not JSON: {e}"))?;
+    if root["version"] != "2.1.0" {
+        return Err("it is not SARIF 2.1.0".into());
+    }
+    let runs = root["runs"].as_array().ok_or("it has no `runs`")?;
+    let mut report = Report::default();
+    let mut failed = false;
+    let mut details = Vec::new();
+    for run in runs {
+        // SARIF leaves `results` out when the tool did not look for problems at all.
+        let results = run["results"]
+            .as_array()
+            .ok_or("a run has no `results`: the tool did not look for problems")?;
+        for (index, result) in results.iter().enumerate() {
+            let finding = read_result(run, result, roots)
+                .map_err(|reason| format!("result {}: {reason}", index + 1))?;
+            report.findings.push(finding);
+        }
+        if let Some(said) = read_failure(run, roots) {
+            failed = true;
+            details.extend(said);
+        }
+    }
+    if failed {
+        report.failure = Some(Failure {
+            reason: "the report says that the tool did not finish its work".into(),
+            details,
+        });
+    }
+    Ok(report)
+}
+
+fn read_result(run: &Value, result: &Value, roots: &Roots) -> Result<Finding, String> {
+    let described = describe(run, result);
+    let rule = result["ruleId"]
+        .as_str()
+        .or(result["rule"]["id"].as_str())
+        .or(described.and_then(|rule| rule["id"].as_str()))
+        .filter(|id| !id.is_empty())
+        .ok_or("the rule has no name")?;
+    let level = result["level"]
+        .as_str()
+        .or(described.and_then(|rule| rule["defaultConfiguration"]["level"].as_str()));
+    let level = match level {
+        // `note` is the lowest level that `fail_on` can name.
+        Some("none" | "note") => Level::Note,
+        Some("warning") | None => Level::Warning,
+        Some("error") => Level::Error,
+        Some(other) => return Err(format!("unknown level `{other}`")),
+    };
+    let (file, line) = read_place(run, &result["locations"][0], roots)?;
+    Ok(Finding {
+        rule: rule.into(),
+        file,
+        line,
+        level,
+        message: message(&result["message"]),
+        suppressed: result["suppressions"]
+            .as_array()
+            .is_some_and(|list| !list.is_empty()),
+    })
+}
+
+/// The description of the rule, which the result names by number or by name.
+fn describe<'a>(run: &'a Value, result: &'a Value) -> Option<&'a Value> {
+    let tool = &run["tool"];
+    let reference = &result["rule"];
+    let component = match index(&reference["toolComponent"]["index"]) {
+        Some(extension) => &tool["extensions"][extension],
+        None => &tool["driver"],
+    };
+    let by_number = index(&result["ruleIndex"])
+        .or(index(&reference["index"]))
+        .and_then(|i| component["rules"].get(i));
+    if by_number.is_some() {
+        return by_number;
+    }
+    let id = result["ruleId"].as_str().or(reference["id"].as_str())?;
+    let extensions = tool["extensions"].as_array().into_iter().flatten();
+    std::iter::once(&tool["driver"])
+        .chain(extensions)
+        .filter_map(|component| component["rules"].as_array())
+        .flatten()
+        .find(|rule| rule["id"] == id)
+}
+
+fn read_place(
+    run: &Value,
+    location: &Value,
+    roots: &Roots,
+) -> Result<(Option<String>, Option<usize>), String> {
+    let physical = &location["physicalLocation"];
+    let artifact = &physical["artifactLocation"];
+    let uri = artifact["uri"].as_str().or_else(|| {
+        let listed = run["artifacts"].get(index(&artifact["index"])?)?;
+        listed["location"]["uri"].as_str()
+    });
+    let Some(uri) = uri else {
+        if physical.is_object() {
+            return Err("its place has no path".into());
+        }
+        return Ok((None, None));
+    };
+    Ok((
+        Some(roots.relative_uri(uri)?),
+        index(&physical["region"]["startLine"]).filter(|line| *line > 0),
+    ))
+}
+
+/// The tool may say that it did not finish, as ESLint does for a file it cannot parse.
+/// Such a file is not among the results.
+fn read_failure(run: &Value, roots: &Roots) -> Option<Vec<String>> {
+    let failed: Vec<&Value> = run["invocations"]
+        .as_array()?
+        .iter()
+        .filter(|invocation| invocation["executionSuccessful"] == false)
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let details = failed
+        .iter()
+        .flat_map(|invocation| {
+            [
+                "toolExecutionNotifications",
+                "toolConfigurationNotifications",
+            ]
+            .map(|kind| invocation[kind].as_array())
+        })
+        .flatten()
+        .flatten()
+        .filter(|notification| notification["level"] == "error")
+        .map(|notification| {
+            let text = message(&notification["message"]);
+            match read_place(run, &notification["locations"][0], roots) {
+                Ok((Some(file), Some(line))) => format!("{file}:{line}  {text}"),
+                Ok((Some(file), None)) => format!("{file}  {text}"),
+                _ => text,
+            }
+        })
+        .collect();
+    Some(details)
+}
+
+fn message(value: &Value) -> String {
+    value["text"]
+        .as_str()
+        .or(value["markdown"].as_str())
+        .or(value["id"].as_str())
+        .unwrap_or_default()
+        .into()
+}
+
+fn index(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn roots() -> Roots {
+        Roots::new(std::path::Path::new("/repo"))
+    }
+
+    fn read(run: &Value) -> Result<Report, String> {
+        let report = json!({"version": "2.1.0", "runs": [run]});
+        parse(&report.to_string(), &roots())
+    }
+
+    fn one(rules: &Value, result: &Value) -> Finding {
+        let report = read(&json!({
+            "tool": {"driver": {"name": "t", "rules": rules}},
+            "results": [result],
+        }));
+        report.unwrap().findings.remove(0)
+    }
+
+    #[test]
+    fn the_level_comes_from_the_result_then_the_rule_then_warning() {
+        let rules = json!([{"id": "A", "defaultConfiguration": {"level": "note"}}, {"id": "B"}]);
+        for (result, level) in [
+            (json!({"ruleId": "A", "level": "error"}), Level::Error),
+            (json!({"ruleId": "A"}), Level::Note),
+            (json!({"ruleIndex": 0}), Level::Note),
+            (json!({"ruleId": "B"}), Level::Warning),
+            (json!({"ruleId": "C"}), Level::Warning),
+        ] {
+            assert_eq!(one(&rules, &result).level, level, "{result}");
+        }
+    }
+
+    #[test]
+    fn suppressions_and_places() {
+        let place = json!([{"physicalLocation": {
+            "artifactLocation": {"uri": "src/a.py", "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": 7},
+        }}]);
+        let finding = one(
+            &json!([]),
+            &json!({"ruleId": "A", "locations": place, "suppressions": [{"kind": "inSource"}]}),
+        );
+        assert_eq!(finding.file.as_deref(), Some("src/a.py"));
+        assert_eq!(finding.line, Some(7));
+        assert!(finding.suppressed);
+        let finding = one(&json!([]), &json!({"ruleId": "A", "suppressions": []}));
+        assert_eq!(
+            (finding.file, finding.line, finding.suppressed),
+            (None, None, false)
+        );
+    }
+
+    #[test]
+    fn a_path_may_stand_in_the_list_of_artifacts() {
+        let report = read(&json!({
+            "tool": {"driver": {"name": "t"}},
+            "artifacts": [{"location": {"uri": "a.py"}}],
+            "results": [{"ruleId": "A", "locations": [
+                {"physicalLocation": {"artifactLocation": {"index": 0}}}
+            ]}],
+        }));
+        assert_eq!(report.unwrap().findings[0].file.as_deref(), Some("a.py"));
+    }
+
+    #[test]
+    fn unreadable_reports() {
+        let tool = json!({"driver": {"name": "t"}});
+        let at = |physical: Value| json!([{"ruleId": "A", "locations": [{"physicalLocation": physical}]}]);
+        for (run, part) in [
+            (json!({"tool": tool}), "no `results`"),
+            (json!({"tool": tool, "results": null}), "no `results`"),
+            (
+                json!({"tool": tool, "results": [{}]}),
+                "result 1: the rule has no name",
+            ),
+            (
+                json!({"tool": tool, "results": [{"ruleId": "A", "level": "bad"}]}),
+                "`bad`",
+            ),
+            (json!({"tool": tool, "results": at(json!({}))}), "no path"),
+            (
+                json!({"tool": tool, "results": at(
+                    json!({"artifactLocation": {"uri": "file:///elsewhere/a.py"}})
+                )}),
+                "outside the repository: file:///elsewhere/a.py",
+            ),
+        ] {
+            let error = read(&run).unwrap_err();
+            assert!(error.contains(part), "{error}");
+        }
+        for text in [
+            "",
+            "[]",
+            "{}",
+            "{\"version\": \"2.0.0\", \"runs\": []}",
+            "{\"version\": \"2.1.0\"}",
+        ] {
+            assert!(parse(text, &roots()).is_err(), "{text}");
+        }
+    }
+
+    /// The shape of a real report of ESLint 10.16.0 with the formatter 3.1.0.
+    #[test]
+    fn a_file_that_the_tool_could_not_parse() {
+        let notification = |level: &str, text: &str| {
+            json!({"level": level, "message": {"text": text}, "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": "web/broken.js", "index": 0},
+                "region": {"startLine": 1},
+            }}]})
+        };
+        let run = |successful: bool| {
+            json!({
+                "tool": {"driver": {"name": "ESLint", "rules": []}},
+                "results": [{"ruleId": "no-console", "suppressions": [{"kind": "inSource"}]}],
+                "invocations": [{
+                    "toolConfigurationNotifications": [
+                        notification("warning", "Unused directive"),
+                        notification("error", "Parsing error: Unexpected token ("),
+                    ],
+                    "executionSuccessful": successful,
+                }],
+            })
+        };
+        let failure = read(&run(false)).unwrap().failure.unwrap();
+        assert_eq!(
+            failure.details,
+            ["web/broken.js:1  Parsing error: Unexpected token ("]
+        );
+        assert_eq!(read(&run(true)).unwrap().failure, None);
+    }
+}

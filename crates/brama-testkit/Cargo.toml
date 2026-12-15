@@ -1,0 +1,17 @@
+[package]
+name = "brama-testkit"
+description = "Test support for brama: a fake linter and temporary repositories"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MPL-2.0"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fake-linter"
+path = "src/bin/fake-linter.rs"
+
+[dependencies]
+serde_json = "1.0.157"
