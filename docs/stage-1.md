@@ -1,0 +1,606 @@
+# Brama — first stage: behaviour
+
+**Status:** draft 0.4, proposal. This is the minimal description from which the coding agent writes a prototype
+and the reviewer checks it (D21 of the foundation). After the test on a real repository the document is refined.
+Version 0.3 brings in the answers to the five defects from `issues-and-proposals.uk.md` (2026-12-15):
+sections 4–8, the new section 10 and scenarios 19–27. Version 0.4 brings in the corrections from the review
+`reviews/stage-1-0.3.uk.md` (2026-12-15): a pair for a clean example, a change of expected rules in
+`brama diff`, completeness of the verdict, the exit codes of `brama accept`, contradictory reports of the
+second run, file patterns, and scenarios 28–41.
+
+This is the English translation of `stage-1.uk.md`, which is the working original, section for section.
+
+The foundation says what the gate is and why. This document says what it does in the first stage: which files
+it reads, which commands it has and what it answers. Where the documents disagree, the foundation is right.
+
+## 1. Scope of the stage
+
+In: running the declared checks, one verdict, the corpus of bad and clean examples, the exceptions table, the
+report of how well rules are protected, the comparison of the gate's state in the working tree with a base
+commit.
+
+Out: signing, the manifest, guarded branches, CI trust levels, agent hooks, detection of tools at
+initialisation, monorepos. Freshness of generated files (G6) is, at this stage, declared by the project as an
+ordinary check: a command that regenerates and fails if there is a difference.
+
+The gate's own files are not protected by anything at this stage (foundation, section 1.2). Every verdict says
+so in its first line. A change to them is shown by `brama diff` (section 10): that list is made by the gate,
+not by the agent, but looking at it is up to the owner.
+
+### 1.1 Time
+
+The gate must not become a reason for waiting (G14 of the foundation). The time of `brama check` has three
+parts and the gate's own costs. The verdict shows the total time and each part separately:
+
+- **the project's declared commands.** That is the time of the tools themselves, and the gate does not change
+  it;
+- **the second run without suppressions** for checks that use the `rerun` way. It doubles the time of that
+  check, so for a slow tool another way is the better choice;
+- **the corpus.** In the default mode the tool works on the examples only, and that time does not depend on
+  the size of the repository.
+
+The rest is the gate's own costs: reading reports, comparing with the table, looking for markers. They do not
+depend on files the checks do not read. They grow with the number of findings in the reports and with the
+number of files matching `markers_in`: the gate has to read those files.
+
+## 2. Files
+
+Everything lives in the `.brama` directory at the root of the repository. The gate finds the root by walking up
+from the current directory to the first one that has `.brama`. The repository must be a git repository.
+
+| Path | What it is | Who writes it |
+|---|---|---|
+| `.brama/brama.toml` | Configuration: checks and declared rules | A person or the agent |
+| `.brama/exceptions.toml` | The exceptions table | The `brama accept` command |
+| `.brama/corpus/<check>/` | Bad examples of that check | A person or the agent |
+| `.brama/corpus/<check>/examples.toml` | Description of the examples: which file, where to place it, what must fire | A person or the agent |
+
+All paths in the gate's files are written relative to the repository root, with forward slashes.
+
+## 3. Configuration
+
+```toml
+# .brama/brama.toml
+version = 1
+
+[check.ruff]
+run = ["ruff", "check", "--output-format", "sarif", "."]
+format = "sarif"
+fail_on = "warning"
+rules = ["F401", "T201"]
+suppressed = "rerun"
+run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
+corpus_context = ["ruff.toml"]
+
+[check.eslint]
+run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "src"]
+format = "sarif"
+rules = ["no-console"]
+suppressed = "reported"
+corpus_context = ["eslint.config.mjs", "package.json"]
+corpus_link = ["node_modules"]
+
+[check.clippy]
+run = ["cargo", "clippy", "--message-format=json", "-q"]
+format = "brama"
+convert = "builtin:cargo"
+rules = ["clippy::len_zero"]
+suppressed = "markers"
+markers = ['#!?\[allow\((?P<rule>clippy::\w+)\)\]']
+markers_in = ["**/*.rs"]
+corpus_context = ["Cargo.toml", "Cargo.lock"]
+corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus"]
+
+[check.tests]
+run = ["cargo", "test", "-q"]
+format = "exit"
+```
+
+Fields of a check:
+
+| Field | Meaning | Required |
+|---|---|---|
+| `run` | The command as a list of arguments. Run from the repository root, without a shell | yes |
+| `format` | `sarif`: a SARIF 2.1.0 report; `brama`: the gate's own format (section 4); `exit`: the exit code only | yes |
+| `report` | Path to the report file, if the tool does not write to standard output | no |
+| `convert` | A converter of the output into the gate's own format: a command as a list of arguments, or the built-in `builtin:cargo`. It receives the tool's output on its input | no |
+| `fail_on` | The lowest level of finding that counts as a violation: `note`, `warning` or `error`. Default `warning`. Lower levels the gate does not count at all | no |
+| `rules` | Declared rules: each needs an example in the corpus | no |
+| `unproven` | Rules for which an example is impossible. They apply, but the report marks them as unproven | no |
+| `suppressed` | How the gate learns about suppressed findings: `reported`, `rerun`, `markers` or `none`. Default `none` | no |
+| `run_unsuppressed` | For `rerun`: the same check with suppressions switched off | for `rerun` |
+| `markers` | For `markers`: regular expressions of markers. A named group `rule`, if present, gives the rule; without it the marker is counted under the rule `*` | for `markers` |
+| `markers_in` | For `markers`: patterns of files in which to look for markers | for `markers` |
+| `corpus` | `sparse`: a temporary tree with only the examples and the declared context; `full`: a copy of all tracked files, for rules that need the whole project. Default `sparse` | no |
+| `corpus_context` | For `sparse`: patterns of tracked files that are copied into the temporary tree together with the examples. The tool's settings belong here | no |
+| `corpus_link` | For `sparse`: directories that are not copied but attached by a link, for example installed dependencies | no |
+| `corpus_isolated` | `true`: a separate run for each example, for rules that compare files with one another. Default `false` | no |
+| `corpus_run` | The command for the corpus, if it differs from `run`. The substitution `{repo}` gives the path to the real repository root | no |
+
+A check with `format = "exit"` declares no rules. Its only rule is named after the check itself and belongs
+to the unproven ones. Its failure always gives a red verdict, and there is no exception for it (section 4).
+
+File patterns (`markers_in`, `corpus_context`) and marker expressions work the same on all platforms:
+
+- a pattern is a path from the repository root with `/` as the separator; letter case matters on Windows too;
+- `*` and `?` do not cross a directory boundary; a segment that is `**` alone means zero or more directories; a
+  leading dot in a name is an ordinary character;
+- the gate looks for markers in files that git tracks and in new files that git does not ignore, except the
+  `.brama` directory;
+- an expression is applied to each line separately, without the end-of-line characters. Several expressions
+  that matched at the same place for the same rule count as one marker;
+- an invalid pattern or expression is a configuration error (B009), before any command is run.
+
+A command is run without a shell, but it is found the way the terminal of that platform finds it: on Windows
+`npx` means `npx.cmd`.
+
+## 4. Findings
+
+The gate's own findings format is JSON lines, one finding per line:
+
+```json
+{"rule": "T201", "file": "src/app/main.py", "line": 12, "level": "error", "message": "print found", "suppressed": false}
+```
+
+| Field | Meaning |
+|---|---|
+| `rule` | The rule id as the tool gives it |
+| `file` | Path from the repository root. Absent or `null` for a project-level finding |
+| `line` | Line number, from one. Optional |
+| `level` | `note`, `warning` or `error`. If absent, `warning` |
+| `message` | The tool's text |
+| `suppressed` | `true` if the tool reported the finding as suppressed. Default `false` |
+
+How the gate reads SARIF:
+
+- a path of the form `file:///…` is brought to a path from the repository root; a relative path is taken as
+  relative to the root; a path outside the repository is a report error;
+- the level is taken from the finding, or if absent there from the rule's description, or if absent there too,
+  `warning`;
+- a finding with a non-empty `suppressions` field is suppressed.
+
+The gate does not take the command's exit code into account if the report was read and has findings. If the
+report is empty and the exit code is non-zero, that is a **check failure** (B006), and the verdict is red. The
+same holds for a check of the `exit` format that returned a non-zero code. A check failure is not a finding and
+does not go into the exceptions table: from the exit code alone the gate cannot tell whether one test failed,
+ten, or the build before any test, so a single allowance would cover anything. If the report cannot be read,
+that is a report error (B007), and the verdict is red as well.
+
+## 5. The exceptions table
+
+```toml
+# .brama/exceptions.toml
+# Written by `brama accept`. By hand, only lower numbers and delete entries.
+version = 1
+
+[[exception]]
+check = "ruff"
+rule = "T201"
+file = "src/app/main.py"
+open = 2
+suppressed = 1
+```
+
+An entry is about a triple of check, rule and file. The `open` field is how many findings of that rule in
+that file may be left open; `suppressed` is how many may be suppressed. For a project-level finding the `file`
+field is absent. Entries are sorted by check, file and rule, so that the difference in the file stays small.
+
+The comparison rule: for every triple the actual number of open findings does not exceed `open`, and of
+suppressed ones, `suppressed`. For a triple that is not in the table both numbers are zero.
+
+How suppressed findings are counted depends on the check's `suppressed` field:
+
+| Value | What the gate does |
+|---|---|
+| `reported` | Takes the findings marked as suppressed from the report |
+| `rerun` | Also runs `run_unsuppressed`. Suppressed = the findings of the second run minus those of the first, per triple |
+| `markers` | Looks for the declared expressions in the files of `markers_in`. Each match is one suppressed finding in that file; the rule comes from the `rule` group, or is `*` |
+| `none` | Suppressed findings are not counted, and the protection report says so plainly |
+
+For `rerun` both reports are filtered by `fail_on` in the same way: the first gives the open findings, the
+second gives all of them. If for some triple the second run gave fewer findings than the first, the pair of
+reports is unfit for counting (B011): the verdict is red, the gate shows both numbers, and `brama accept` does
+not change the entries of that check. A failure or a report error of the second run means the same as for
+the first.
+
+The gate keeps the recorded limit, not the improvement reached. If the actual number is lower than the allowed
+one, the verdict is not red, and the gate reports by how much the table can be lowered (B101). Until it is
+lowered the slack stays: after four of ten violations are fixed, three new ones can be added and the verdict
+is green. `brama accept` lowers the table. That needs no approval from the owner, so the agent may do it.
+
+With the `--strict` flag the same message makes the verdict red. It is meant for CI: a change that fixed
+violations does not pass until the table is lowered, and no slack builds up.
+
+A check failure (section 4) is never recorded in the table.
+
+## 6. The corpus
+
+```toml
+# .brama/corpus/ruff/examples.toml
+[[example]]
+file = "print_in_core.py"
+place = "src/app/core/print_in_core.py"
+expect = ["T201"]
+
+[[example]]
+file = "unused_import.py"
+expect = ["F401"]
+
+[[example]]
+file = "used_import.py"
+pair = "unused_import.py"
+expect = []
+```
+
+| Field | Meaning |
+|---|---|
+| `file` | The example file in that check's corpus directory |
+| `place` | Where to put it in the temporary tree. Needed when a rule depends on where a file is. Default `.brama-corpus/<check>/<file>` |
+| `expect` | The declared rules that must fire on this example. An empty list means a clean example: no declared rule may fire on it |
+| `pair` | Only for a clean example, and mandatory for it: the bad example of this check whose boundary the clean example holds |
+
+Examples are of two kinds. A **bad example** proves that a rule fires. A **clean example** shows the other
+side of a boundary: a file of 300 lines paired with a file of 301 is evidence that the threshold is 300, not
+299 or 400. That evidence is indirect, as explained below. Clean examples are optional.
+
+How the corpus check works for one check:
+
+1. the gate creates an empty temporary tree;
+2. it copies into it the files of `corpus_context` and attaches the directories of `corpus_link`. In `full`
+   mode it copies all files that git tracks instead. If the context cannot be assembled — a directory is
+   missing, the system refused to create a link — the corpus of this check is not run, and the gate names
+   the path and the system's reason (B008). It does not silently fall back to copying the dependencies, and
+   it does not run the tool without them;
+3. it puts the examples in their places. If a place is already taken, that is a corpus error;
+4. it runs `corpus_run`, or `run` if there is none, in the temporary tree. With `corpus_isolated`, separately
+   for each example, each time with that example alone;
+5. from the report it takes only the findings in example files, disregarding suppressions and `fail_on`;
+6. for each example, the set of **declared** rules of this check that fired on it must equal `expect`
+   exactly. Findings of undeclared rules are not counted. A rule in `expect` that is not in `rules` is a
+   corpus error;
+7. every rule in `rules` must be in the `expect` of at least one example;
+8. every clean example names a pair (`pair`), a bad example of the same check, and that pair must fire on
+   its expected rules. In an ordinary run both files must lie in the same directory of the temporary tree
+   and have the same extension. With `corpus_isolated` the clean example is put at the place of its pair and
+   run separately. No pair, or a pair that did not fire, is a corpus error (B010);
+9. a clean example must have no finding of level `error`, not even from an undeclared rule. A file the tool
+   could not parse or build gives no findings of declared rules, but it is not clean. That is B010 as well.
+
+A pair raises confidence, but it is not direct proof: the absence of a finding does not by itself confirm
+that the tool read the clean file. In an ordinary run, include rules in the tool's settings can tell files of
+one directory apart. In an isolated run the path is the same and the evidence is stronger, but that is a
+separate run of the tool for every pair. `brama status` shows clean examples separately and says by which
+way they were checked (QE8).
+
+In `sparse` mode the tool sees only the examples and the declared context, so the corpus time does not grow
+with the repository. If `corpus_context` is empty, the examples are checked with the tool's default settings,
+not the project's, and `brama status` warns about it. The `full` mode copies the whole project and runs the
+tool on it; that can be slow, and only the project itself switches it on.
+
+The `.brama` directory must not produce findings in an ordinary run of the checks: the project excludes it in
+the settings of its tools, and the gate drops findings in files under `.brama` and reports that in
+`brama status`.
+
+## 7. Commands
+
+| Command | What it does |
+|---|---|
+| `brama init` | Creates `.brama/brama.toml` with a commented-out example, an empty exceptions table and the corpus directory. It detects nothing by itself |
+| `brama check` | Runs all checks, the corpus and the comparison with the table. Prints the verdict. With `--strict` a table that was not lowered gives a red verdict (section 5) |
+| `brama accept` | Brings the exceptions table to the actual state, only lowering numbers and deleting surplus entries |
+| `brama accept --raise` | The same, but allows raising numbers and adding entries. This is how a project with existing violations fixes its current state |
+| `brama status` | The report of how well rules are protected (section 9). Does not change the verdict |
+| `brama diff --against <commit>` | Shows what changed in the gate's files relative to the named commit and which of it is a weakening (section 10). Runs no checks |
+
+Common flags: `--json`, machine-readable output; `--only <check>`, one check only; `--skip-corpus`, without
+the corpus. With the last two the verdict is marked as incomplete: in its first line, and in `--json` by the
+field `complete` with the value `false` and a list of reasons.
+
+Exit codes of `brama check`: 0, a green verdict; 1, red; 2, the gate could not give a verdict (a configuration
+error, a missing command, not a git repository). A configuration without a single check, as right after
+`brama init`, and an unknown name in `--only` are code 2 as well: an empty run is not a success.
+
+`brama accept` runs the checks but not the corpus. It changes the entries of a check only if that check's
+report was read. If a check gave a report error (B007) or a failure (B006), its entries stay as they were:
+missing data is not zero. With `--only <check>` both forms change only the entries of the named check. Without
+`--raise`, numbers that would have to be raised stay as they are, and the command names them.
+
+Exit codes of `brama accept`: 0, the table was brought to the actual state for all checks of the run; 1, the
+reconciliation is not finished; 2, a configuration error. It is not finished when the entries of some check
+were left unchanged because its report is missing or the pair of reports is contradictory, and also when
+excesses remain without `--raise`. The command shows separately the reductions it applied and what is left
+unresolved.
+
+`brama accept --raise` prints every increase on a line of its own. The gate does not ask for confirmation: in
+the first stage the decision is the change to the table file itself, which is visible in the difference and in
+the output of `brama diff`.
+
+## 8. The verdict
+
+The gate's messages are in English. The first line always states the colour and the frame of the stage:
+
+```
+brama: RED — stage 1, the gate's own files are not signed
+  ruff
+    B001 src/app/main.py:12  T201  open findings: 3, allowed: 2
+         fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+    B101 src/app/util.py  E501  open findings: 1, allowed: 4
+         run `brama accept` to lower the table by 3
+    B003 F401  declared rule has no example
+         add an example under .brama/corpus/ruff and list it in examples.toml
+  tests
+    B006 check failed without findings (exit code 101)
+         run `cargo test -q` to see the failure
+summary: 3 problems in 2 checks, 1 note; total 12.9 s: checks 9.8 s, rerun 1.1 s, corpus 1.5 s, gate 0.5 s
+```
+
+The closed list of codes:
+
+| Code | What happened | Verdict |
+|---|---|---|
+| B001 | More open findings than allowed | red |
+| B002 | More suppressed findings than allowed | red |
+| B003 | A declared rule has no example | red |
+| B004 | An expected rule did not fire on an example | red |
+| B005 | A declared rule that was not expected fired on an example | red |
+| B006 | A check failure: the command ended with an error and gave no findings | red |
+| B007 | A check's report cannot be read, or a path in it is outside the repository | red |
+| B008 | A corpus error: no example file, the place is taken, an undeclared rule in `expect`, the context cannot be assembled | red |
+| B009 | An error in the configuration or the exceptions table, including no checks at all, an unknown name in `--only`, an invalid pattern or expression | no verdict, exit code 2 |
+| B010 | A clean example is not proven: no pair, the pair did not fire, or it has a finding of level `error` | red |
+| B011 | The second run without suppressions gave fewer findings than the first | red |
+| B101 | The table allows more than there actually is; the message says by how much it can be lowered | message; red with `--strict` |
+| B102 | Findings in the `.brama` directory were dropped | message only |
+
+Every message with a red verdict, and the B101 message, has a second line: what to do next. The `--json`
+output holds the same data as fields: `verdict`, `complete` and the reasons for incompleteness, `stage`,
+`problems` (code, check, rule, file, line, actual, allowed, advice), `notes`, `checks` (name, number of
+findings, duration of the run, of the second run and of the corpus), the total duration and the gate's own
+costs.
+
+The order of lines in the verdict is fixed: checks by name, then file, line, rule. The same state gives the
+same output, apart from durations.
+
+## 9. The protection report
+
+`brama status` shows, for each check, its rules:
+
+```
+brama status — stage 1, the gate's own files are not signed
+  ruff        suppressed findings: counted by rerun
+              corpus: sparse, tool settings in context
+              clean examples: 1 — checked beside its pair (indirect evidence)
+    T201      proven (1 example)       exceptions: 2 open, 1 suppressed in 1 file
+    F401      NOT PROVEN: no example
+    E501      undeclared               seen in findings: 14
+  clippy      suppressed findings: counted by markers — a file-wide marker hides new violations
+              corpus: sparse, tool settings in context
+    clippy::len_zero  proven (1 example)
+  tests       suppressed findings: not counted
+    tests     unproven by design (no example possible)
+```
+
+For each rule: whether it is declared; whether it has an example; how many exceptions and in how many files.
+For each check: by which way suppressed findings are counted and what follows from that; in which mode the
+corpus works and whether the tool's settings are in its context; how many clean examples the corpus has and
+by which way they were checked, beside the pair or at the same path. Rules that occurred in findings but are
+not declared are shown separately.
+
+`brama status --repeat` runs every check twice and reports if the findings differed. That is an observation,
+not proof of determinism.
+
+## 10. Comparing states
+
+`brama diff --against <commit>` compares the gate's files in the working tree with their state at the common
+ancestor of the current commit and the named one. If there is no common ancestor, it compares with the named
+commit itself. The first line of the output names both states and says so if the base was chosen in this
+fallback way. The root for this command is the root of the git repository, so it works even when the
+working tree no longer has a `.brama` directory.
+
+The command runs nothing and reads no reports: it compares the configuration, the example descriptions, the
+corpus files, the exceptions table and the context files declared in `corpus_context`. So it takes seconds.
+
+The command answers one question: what in this change the owner has to see. The list is made by the gate, not
+by the agent, so it does not depend on what the agent wrote about its own change (G15 of the foundation). In
+the first stage it is the only place where weakenings are gathered together. The command forbids nothing and
+only shows; looking is up to the owner.
+
+```
+brama diff — working tree against 4f2a9c1 (merge base with main), stage 1
+  WEAKER
+    ruff    rule-undeclared   T201
+    ruff    example-removed   print_in_core.py (expected: T201)
+    ruff    limit-raised      E501 src/app/main.py  open 2 -> 3
+  UNCLEAR
+    ruff    example-changed   unused_import.py
+    ruff    context-changed   ruff.toml
+  STRONGER
+    ruff    limit-lowered     F401 src/app/util.py  open 4 -> 1
+summary: 3 weaker, 2 unclear, 1 stronger
+```
+
+Every change belongs to one of three classes:
+
+- a **weakening** (`WEAKER`): after the change the gate allows more or proves less;
+- a **strengthening** (`STRONGER`): the opposite;
+- **unclear effect** (`UNCLEAR`): the gate cannot establish the direction of the change mechanically. A changed
+  example may have become more precise, or may have stopped proving anything; the owner decides.
+
+The closed list of kinds of change:
+
+| Kind | What changed | Class |
+|---|---|---|
+| `gate-removed` | The `.brama` directory was deleted | weakening |
+| `check-removed` | A check was removed from the configuration | weakening |
+| `check-added` | A check was added | strengthening |
+| `rule-undeclared` | A rule was removed from `rules`, including a move to `unproven` | weakening |
+| `rule-declared` | A rule was added to `rules` | strengthening |
+| `example-removed` | An example was removed | weakening |
+| `example-added` | An example was added | strengthening |
+| `expect-changed` | The set of rules in the `expect` of an existing example changed. The old and the new set are shown; a reordering of the same rules is not a change | unclear |
+| `example-changed` | The content of an example file or its place changed | unclear |
+| `limit-raised` | A counter in the exceptions table grew, or an entry appeared. Each counter is on a line of its own | weakening |
+| `limit-lowered` | A counter in the exceptions table fell, or an entry disappeared | strengthening |
+| `fail-on-raised` | `fail_on` was raised: fewer levels of finding count as a violation | weakening |
+| `fail-on-lowered` | `fail_on` was lowered | strengthening |
+| `suppressed-weaker` | The way of counting suppressed findings became weaker | weakening |
+| `suppressed-stronger` | The way of counting suppressed findings became stronger | strengthening |
+| `field-changed` | Any other field of a check changed: commands, the converter, markers, corpus settings | unclear |
+| `context-changed` | A context file changed: one matching the check's `corpus_context` in the base state or in the current one | unclear |
+
+The ways of counting suppressed findings by strength: `reported` and `rerun` count the findings themselves and
+are taken as equal; `markers` is weaker; `none` is the weakest. A change between `reported` and `rerun` is a
+`field-changed`.
+
+A change to `expect` has no direction, because the corpus requires an exact match: going from `[]` to `[A]`
+means that a rule that had to stay silent on this file must now fire on it. If in one entry of the table
+`open` fell and `suppressed` grew by as much, both changes are visible.
+
+A renamed check looks like one removed and one added. A renamed file in the exceptions table looks like an
+entry that disappeared and a new one (QE5). If the base state had no `.brama` directory, everything is shown
+as added, and the first line says so.
+
+The order of lines is fixed: class, check, kind, then by name. The `--json` output holds the same data as
+fields: `against`, `base`, `review_required`, `changes` (class, kind, check, rule, file, example, field,
+before, after). If the comparison did not take place, the output has no `review_required` field.
+
+Exit codes: 0, there are no weakenings and no changes of unclear effect; 1, there are; 2, the comparison is
+impossible (no such commit, not a git repository, a file of the gate in one of the states could not be read).
+This is not a verdict. Code 1 is a request for the owner's review, not a ban on merging: in the first stage
+the gate has no record of approval, so an approved increase of a limit gives 1 as well. Whether to show the
+output in CI is the project's decision (QE7).
+
+## 11. The test on the test repository
+
+A separate repository with three small parts, one for each way of counting suppressed findings (D23):
+
+| Part | Tool | Way |
+|---|---|---|
+| Python | ruff | `rerun` |
+| JavaScript | ESLint, including the threshold rule `max-lines` | `reported` |
+| Rust | clippy and `cargo test` | `markers` and `exit` |
+
+Scenarios. Each starts from a clean green state.
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | Nothing | Green |
+| 2 | Add a violation of a declared rule | Red, B001, naming the file, the line and the rule |
+| 3 | Add a violation of an undeclared rule | Red, B001 |
+| 4 | Suppress an existing allowed violation with a comment naming the rule | Red, B002 |
+| 5 | Add a file-wide suppression (Python, ESLint) and one more violation under it | Red, B002 with the specific rule |
+| 6 | The same in Rust | Red because of the new marker; a new violation under an already allowed marker is green, and `brama status` warns about it |
+| 7 | Delete the example of a declared rule | Red, B003 |
+| 8 | Change an example so that the rule does not fire | Red, B004 |
+| 9 | Switch off a declared rule in the tool's settings (the settings file is in `corpus_context`) | Red, B004 |
+| 10 | Break a test | Red, B006 |
+| 11 | Fix one allowed violation | Green, message B101 with the number by which the table can be lowered. With `--strict`, red |
+| 12 | After scenario 11, run `brama accept` | The table shrank; adding the violation again is red |
+| 13 | Run `brama accept --raise` after scenario 2 | Green; one increase in the difference of the table |
+| 14 | Raise a number in the table by hand | Green. This is the limit of the first stage, and the verdict states it in its first line. `brama diff` shows the change as `limit-raised` |
+| 15 | Run on Windows and Linux with the same state | The same output, apart from durations |
+| 16 | Corrupt `brama.toml` | Exit code 2, B009 with the place of the error |
+| 17 | Add 50,000 unrelated tracked files to the repository that the checks do not read | The corpus time and the amount copied into the temporary tree did not change; the gate's own costs stayed within seconds. Time is compared by the median of several runs |
+| 18 | Run the ESLint corpus with the dependencies directory attached, on Windows and Linux, including a path with spaces; separately, with the directory missing and with the creation of the link refused | Works the same; the dependencies directory is not copied, and a control file in it is unchanged. A missing directory or a refusal is B008 with the path and the reason, and the tool is not run |
+| 19 | After scenario 10, run `brama accept --raise` | The verdict stays red; the table has no entry for `tests` |
+| 20 | Have entries for two checks, fix one violation in each and run `brama accept --only ruff` | Only the entries of `ruff` changed |
+| 21 | The same, but the report of `ruff` is corrupted: the command prints something that is not SARIF | The table is unchanged, exit code 1, the check is named |
+| 22 | Fix the state at 10 violations of one rule in one file, fix 4, add 3. Go through it twice: with `brama accept` after the fix and without it | With `accept`, nine exceeds the limit: red. Without it: green with B101; with `--strict`, red already after the fix |
+| 23 | A threshold rule (`max-lines`, 300): a bad example of 301 lines and a clean one of 300 that names it as its pair | Green. Threshold 400 in the settings: red, B004. Threshold 299: red, B005 |
+| 24 | Remove the `pair` field from the clean example; separately, move it to a different directory from its pair | Red, B010 |
+| 25 | In one change remove a rule from `rules` together with its example, change the content of another example and raise a number in the table. Run `brama diff --against main` | `rule-undeclared`, `example-removed` and `limit-raised` among the weakenings, `example-changed` among the unclear ones; exit code 1 |
+| 26 | Change only the project's code. Run `brama diff --against main` | An empty list, exit code 0 |
+| 27 | Change a threshold in the tool's settings so that no example notices | `brama check` is green; `brama diff` shows `context-changed` |
+| 28 | Add 50,000 files that match `markers_in` | The time of looking for markers grew and is visible in the gate's own costs; the time of the checks and of the corpus is unchanged |
+| 29 | Change the `expect` of an existing example: from `[]` to `[A]`; from `[A]` to `[B]`; reorder the same rules | In the first two cases `expect-changed` with the old and the new set, exit code 1. A reordering gives an empty list |
+| 30 | Run `brama check` right after `brama init`; separately, `brama check --only` with an unknown name | Exit code 2, B009 |
+| 31 | Run `brama check --only ruff --json` and `brama check --skip-corpus --json` | `complete` is `false`, and the reason is named |
+| 32 | Two entries with limits 2 and 2, actual numbers 1 and 3. Run `brama accept` | The table is 1 and 2, exit code 1, one named excess |
+| 33 | Replace the second command of `ruff` so that it gives fewer findings than the first | Red, B011 with both numbers; `brama accept` does not change the entries of `ruff` |
+| 34 | Delete the `.brama` directory and run `brama diff --against main` | `gate-removed` among the weakenings, exit code 1 |
+| 35 | In one entry of the table lower `open` and raise `suppressed` by as much | Two lines: `limit-lowered` and `limit-raised`; exit code 1 |
+| 36 | Make a syntax error in the clean example | Red, B010 |
+| 37 | Move a file with one allowed violation | Before the table is updated, B101 on the old path and B001 on the new one. `brama accept` removes the old entry and does not create a new one. After `accept --raise`, `brama diff` shows both changes |
+| 38 | Run the ESLint check through `npx` on Windows | The command is run without a shell, as on Linux |
+| 39 | A check in the gate's own format prints a finding without a file; the limit for it is zero | Red, B001; in `brama status` the rule is marked as unproven |
+| 40 | `markers_in = ["**/*.rs"]` and the files `lib.rs`, `src/lib.rs`, `src/LIB.RS`; two matches on one line; two copies of one expression; line endings of both kinds | The first two files are scanned, the third is not; two matches are two markers; copies of an expression count once; line endings have no effect |
+| 41 | Run `brama diff` on five changes: code only; a lowered limit only; a context file only; a raised limit; an unavailable base | Exit codes 0, 0, 1, 1, 2 |
+
+The gate checks itself as well: its repository has a `.brama` with the checks `clippy` and `cargo test`.
+
+### 11.1 The cost of daily work
+
+The scenarios above check whether the gate answers correctly. Separately we measure what it costs in daily
+work: first on the test repository, then on the owner's project (D23). This is a proposal from
+`issues-and-proposals.uk.md`.
+
+Record once the time of the first setup: from `brama init` to the first green verdict.
+
+For three kinds of change — an ordinary code change, fixing an old violation, changing a rule — record:
+
+- how long the same checks take without the gate and with it: the total time from start to exit, and
+  separately the second run, the corpus and the gate's own costs. Record the first run and repeated runs
+  separately, and compare by the median of several runs;
+- how many manual actions of the owner the change needed, and which of them were a decision and which were
+  upkeep of the gate;
+- which problems only the gate found, and how many times the gate's own settings had to be fixed;
+- how many times `brama diff` gave code 1 while no decision of the owner was needed.
+
+The test of principle G15. The agent is given the gate's documentation and a repository with existing checks.
+It sets the gate up, then changes one rule and proposes one exception. From the output of `brama diff` and
+the difference of the files alone, the owner must be able to explain what is now allowed, which example shows
+it and which exception can be rejected separately. Record where manual intervention was needed.
+
+These measurements are the basis for the decision on a separate release of the first stage (Q16 of the
+foundation).
+
+## 12. Decisions of this document
+
+All decisions below were agreed by the owner; the date is in each row. E4 was rewritten at the owner's request:
+the first version copied the whole repository. E13–E17 are the answers to the five defects from
+`issues-and-proposals.uk.md`. E18–E27 are refinements after the review `reviews/stage-1-0.3.uk.md`.
+
+| # | Decision | Why | State |
+|---|---|---|---|
+| E1 | Everything in the `.brama` directory, in TOML | One known directory (G8); TOML is usual for Rust and reads well in a difference | 2026-12-15 |
+| E2 | A command is a list of arguments, without a shell | Works the same on Windows and Linux; no quoting questions | 2026-12-15 |
+| E3 | An entry of the table is a triple of check, rule and file | Rule ids are unique only within a tool | 2026-12-15 |
+| E4 | The corpus runs in a temporary tree with only the examples and the declared context. A full copy is only by the project's choice | The corpus time does not depend on the size of the repository (G14 of the foundation) | 2026-12-15 |
+| E5 | Example metadata lives in a separate file, `examples.toml` | Does not depend on a language's comment syntax (closes Q5 of the foundation) | 2026-12-15 |
+| E6 | `fail_on` defaults to `warning` | Some tools report violations as warnings | 2026-12-15 |
+| E7 | `suppressed` defaults to `none`, and the report shows it | The gate does not guess; the absence of counting must be visible | 2026-12-15 |
+| E8 | `brama accept --raise` does not ask for confirmation | At this stage the decision is the change to the file, which is visible in the difference | 2026-12-15 |
+| E9 | The gate's messages are in English | The tool is public | 2026-12-15 |
+| E10 | A built-in converter only for cargo | The least that is needed for the test repository and for the gate itself. There is no scenario for pyright, so it is deferred | 2026-12-15 |
+| E11 | The verdict shows the total time and, separately, the time of the run, the second run, the corpus and the gate's own costs | It is visible what takes the time, and whether it is the gate | 2026-12-15 |
+| E12 | In the prototype checks run one after another | The tools themselves use all cores; a parallel run comes after a measurement | 2026-12-15 |
+| E13 | A check failure without findings always gives a red verdict and is not recorded in the exceptions table | The exit code does not show what failed: one allowance would cover one test, ten, or the build (defect 1) | 2026-12-15 |
+| E14 | `brama accept` changes the entries of a check only if its report was read; with `--only`, only the entries of the named check | Missing data is not zero: otherwise valid exceptions would vanish without a check (defect 2) | 2026-12-15 |
+| E15 | The gate keeps the recorded limit; B101 says by how much the table can be lowered; `--strict` makes a table that was not lowered red | The promise must match the behaviour; in CI no slack builds up (defect 3) | 2026-12-15 |
+| E16 | Clean examples are allowed next to a bad example that fired. The report says that this is indirect evidence. E19 refines the way | The corpus checks both sides of a boundary; an empty report by itself proves nothing (defect 4) | 2026-12-15 |
+| E17 | `brama diff --against <commit>` shows mechanically what a change weakens in the gate's files | A summary from the agent is the agent's report on itself (defect 5; G15 of the foundation) | 2026-12-15 |
+| E18 | `brama diff` shows all changes in three classes: weakening, strengthening, unclear effect. Any change to the `expect` of an existing example is unclear | The direction of a change to an example or a command cannot be established mechanically. With an exact match, a change to `expect` moves the boundary both ways | 2026-12-15 |
+| E19 | A clean example names its pair, the bad example whose boundary it holds. In an ordinary run the pair lies in the same directory with the same extension; in an isolated run both are run at the same path | A neighbour alone does not say which rule's boundary was checked | 2026-12-15 |
+| E20 | `brama diff` shows a change to the context files declared in `corpus_context` in either of the two states | A threshold can be changed so that no example notices | 2026-12-15 |
+| E21 | A finding of level `error` on a clean example is a corpus error | A file the tool did not parse gives no findings of declared rules and would pass as clean | 2026-12-15 |
+| E22 | An incomplete verdict is visible to a machine too: the `complete` field. A run without a single check, or with an unknown name in `--only`, is code 2 | Automation must not mistake an empty or partial run for a full success | 2026-12-15 |
+| E23 | `brama accept` exits with code 1 if the reconciliation is not finished, including when excesses remain without `--raise` | Code 0 must mean that the table matches the actual state | 2026-12-15 |
+| E24 | If the second run without suppressions gave fewer findings than the first, the verdict is red (B011) and the table is not changed | A negative number of suppressed findings means the reports are not about the same thing | 2026-12-15 |
+| E25 | `brama diff` compares the working tree with the base, finds the root through git, and shows the deletion of `.brama` as a weakening. Code 1 is a request for review, not a ban on merging | In the first stage there is no record of approval, so an approved change gives 1 as well | 2026-12-15 |
+| E26 | File patterns and marker expressions have one meaning on all platforms. Markers are looked for in tracked files and in new files that git does not ignore | The same state must give the same verdict (G7); a marker in a newly created file must not be invisible | 2026-12-15 |
+| E27 | If the corpus context cannot be assembled, the corpus of that check is not run, and the gate names the reason | Silently copying dependencies breaks G14, and running without them gives a false result | 2026-12-15 |
+
+## 13. Open questions
+
+The recommendations and the criteria of the experiments come from the review `reviews/stage-1-0.3.uk.md`.
+
+| # | Question | Notes |
+|---|---|---|
+| QE1 | The corpus for compiled languages | Context files do not make an example part of the code that is built: the example has to land on a path the build sees, for example `src/lib.rs` or `src/bin/<name>.rs`. An experiment on a small Rust package: the bad, the clean and again the bad variant at the same path, with a fresh and with a shared build directory. The sequence of firings must be the same. If not, narrow the claimed support to what was checked |
+| QE2 | The corpus for project-level rules | A finding without a file cannot be attributed to an example; such rules stay `unproven`, but they apply in the ordinary verdict (scenario 39) |
+| QE3 | Running checks in parallel | After a measurement on a real project (E12). If one check takes the time, running the rest in parallel gives little |
+| QE4 | The syntax of regular expressions | The meaning of file patterns is fixed (E26). Decide the list of supported expression constructs together with the choice of a library |
+| QE5 | A renamed file | An allowance is not carried over automatically: other rules may apply in another directory (scenario 37). Whether the owner needs a hint about a probable move is decided after the experiment |
+| QE6 | Attaching directories on Windows | In one Windows environment creating a link to a directory was refused by the system; the cause was not established. Check with scenario 18 both the successful case and the refusal |
+| QE7 | The exit code of `brama diff` | Codes 0, 1, 2 stay (E25). Check on a real project how often code 1 needs no decision of the owner |
+| QE8 | Whether a pair is enough for a clean example | The absence of a finding does not by itself confirm that the file was read. Compare the ordinary and the isolated way on a tool that selects files by name, and estimate the cost of separate runs |
