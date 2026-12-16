@@ -6,20 +6,27 @@
 
 //! Brama, stage 1: runs the checks a project declares and gives one verdict.
 //!
-//! Modules that decide (`config`, `table`, `glob`, `paths`, `finding`, `sarif`, `cargo`,
-//! `report`) work on text and values only. Modules that touch the system (`repo`,
-//! `process`, `check`, `init`, `cli`) call them.
+//! Modules that decide (`config`, `table`, `examples`, `glob`, `paths`, `finding`, `sarif`,
+//! `cargo`, `report`) work on text and values only. Modules that touch the system (`repo`,
+//! `process`, `runner`, `markers`, `tree`, `corpus`, `check`, `accept`, `init`, `cli`) call
+//! them.
 
+pub mod accept;
 pub mod cargo;
 pub mod check;
 pub mod cli;
 pub mod config;
+pub mod corpus;
+pub mod examples;
 pub mod finding;
 pub mod glob;
 pub mod init;
+pub mod markers;
 pub mod paths;
 pub mod process;
 pub mod repo;
 pub mod report;
+pub mod runner;
 pub mod sarif;
 pub mod table;
+pub mod tree;

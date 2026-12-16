@@ -10,7 +10,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -103,6 +103,12 @@ impl Message {
     }
 
     #[must_use]
+    pub fn line(mut self, line: Option<usize>) -> Self {
+        self.line = line;
+        self
+    }
+
+    #[must_use]
     pub fn counts(mut self, actual: u64, allowed: u64) -> Self {
         self.actual = Some(actual);
         self.allowed = Some(allowed);
@@ -117,17 +123,17 @@ impl Message {
 
     /// Checks by name, then file, line, rule. Messages without a file come last.
     fn order(&self, other: &Self) -> Ordering {
-        let place = |m: &Self| {
+        fn place(m: &Message) -> impl Ord + '_ {
             (
-                m.check.clone(),
+                &m.check,
                 m.file.is_none(),
-                m.file.clone(),
+                &m.file,
                 m.line,
-                m.rule.clone(),
+                &m.rule,
                 m.code,
-                m.message.clone(),
+                &m.message,
             )
-        };
+        }
         place(self).cmp(&place(other))
     }
 
@@ -217,24 +223,20 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    pub fn problem(&mut self, message: Message) {
-        self.problems.push(message);
-        self.problems.sort_by(Message::order);
+    pub fn problems(&mut self, messages: impl IntoIterator<Item = Message>) {
+        self.problems.extend(messages);
     }
 
-    pub fn note(&mut self, message: Message) {
-        self.notes.push(message);
-        self.notes.sort_by(Message::order);
+    pub fn notes(&mut self, messages: impl IntoIterator<Item = Message>) {
+        self.notes.extend(messages);
     }
 
-    #[must_use]
-    pub fn problems(&self) -> &[Message] {
-        &self.problems
-    }
-
-    #[must_use]
-    pub fn notes(&self) -> &[Message] {
-        &self.notes
+    /// Puts the messages in order and stops the clock. Sorting is a cost of the gate, so
+    /// it comes first.
+    pub fn finish(&mut self, started: Instant) {
+        in_order(&mut self.problems);
+        in_order(&mut self.notes);
+        self.total = started.elapsed();
     }
 
     #[must_use]
@@ -267,14 +269,7 @@ impl Verdict {
 
         let mut messages: Vec<&Message> = self.problems.iter().chain(&self.notes).collect();
         messages.sort_by(|a, b| a.order(b));
-        let mut check = None;
-        for message in messages {
-            if check != Some(&message.check) {
-                check = Some(&message.check);
-                let _ = writeln!(out, "  {}", message.check.as_deref().unwrap_or("brama"));
-            }
-            message.write(&mut out, "    ");
-        }
+        write_by_check(&mut out, messages, "  ");
 
         let red: BTreeSet<_> = self.problems.iter().map(|m| &m.check).collect();
         let time = self.time();
@@ -343,6 +338,28 @@ impl Verdict {
     }
 }
 
+/// The order of section 8.
+pub(crate) fn in_order(messages: &mut [Message]) {
+    messages.sort_by(Message::order);
+}
+
+/// Writes messages that are already in order, each check under its name.
+pub(crate) fn write_by_check<'a>(
+    out: &mut String,
+    messages: impl IntoIterator<Item = &'a Message>,
+    indent: &str,
+) {
+    let mut check = None;
+    for message in messages {
+        if check != Some(&message.check) {
+            check = Some(&message.check);
+            let name = message.check.as_deref().unwrap_or("brama");
+            let _ = writeln!(out, "{indent}{name}");
+        }
+        message.write(out, &format!("{indent}  "));
+    }
+}
+
 struct Time {
     total: Duration,
     checks: Duration,
@@ -373,7 +390,6 @@ mod tests {
     #[test]
     fn text_has_the_form_of_section_8() {
         let mut verdict = Verdict {
-            total: Duration::from_millis(12_900),
             checks: vec![CheckSummary {
                 name: "ruff".into(),
                 findings: Some(4),
@@ -383,35 +399,40 @@ mod tests {
             }],
             ..Verdict::default()
         };
-        verdict.problem(
-            Message::new(
-                Code::B006,
-                "check failed without findings (exit code 101)",
-                "run `cargo test -q` to see the failure",
-            )
-            .check("tests"),
-        );
-        verdict.problem(
-            Message::new(Code::B003, "declared rule has no example", "add an example")
-                .check("ruff")
-                .rule("F401"),
-        );
-        verdict.note(
-            Message::new(
-                Code::B101,
-                "open findings: 1, allowed: 4",
-                "run `brama accept` to lower the table by 3",
-            )
-            .check("ruff")
-            .rule("E501")
-            .place(Some("src/app/util.py"), None),
-        );
-        verdict.problem(
-            Message::new(Code::B001, "open findings: 3, allowed: 2", "fix the code")
-                .check("ruff")
-                .rule("T201")
-                .place(Some("src/app/main.py"), Some(12)),
-        );
+        verdict.problems([Message::new(
+            Code::B006,
+            "check failed without findings (exit code 101)",
+            "run `cargo test -q` to see the failure",
+        )
+        .check("tests")]);
+        verdict.problems([Message::new(
+            Code::B003,
+            "declared rule has no example",
+            "add an example",
+        )
+        .check("ruff")
+        .rule("F401")]);
+        verdict.notes([Message::new(
+            Code::B101,
+            "open findings: 1, allowed: 4",
+            "run `brama accept` to lower the table by 3",
+        )
+        .check("ruff")
+        .rule("E501")
+        .place(Some("src/app/util.py"), None)]);
+        verdict.problems([Message::new(
+            Code::B001,
+            "open findings: 3, allowed: 2",
+            "fix the code",
+        )
+        .check("ruff")
+        .rule("T201")
+        .place(Some("src/app/main.py"), Some(12))]);
+        verdict.finish(Instant::now());
+        verdict.total = Duration::from_millis(12_900);
+        let json: serde_json::Value = serde_json::from_str(&verdict.json()).unwrap();
+        assert_eq!(json["problems"][0]["code"], "B001");
+        assert_eq!(json["problems"][2]["check"], "tests");
         assert_eq!(
             verdict.text(),
             "\
@@ -457,7 +478,7 @@ summary: 0 problems, 0 notes; total 0.0 s: checks 0.0 s, rerun 0.0 s, corpus 0.0
     fn long_explanations_are_cut_only_in_text() {
         let details: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
         let mut verdict = Verdict::default();
-        verdict.problem(Message::new(Code::B006, "failed", "look").details(details));
+        verdict.problems([Message::new(Code::B006, "failed", "look").details(details)]);
         let text = verdict.text();
         assert!(text.contains("| line 9\n"), "{text}");
         assert!(!text.contains("line 10"), "{text}");

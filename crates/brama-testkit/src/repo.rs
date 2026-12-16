@@ -43,6 +43,31 @@ impl Output {
             .unwrap_or_else(|e| panic!("{e}\n{}\n{}", self.text, self.errors))
     }
 
+    /// Checks the exit code and that the text has every part.
+    ///
+    /// # Panics
+    ///
+    /// It does not.
+    #[track_caller]
+    pub fn has(&self, code: i32, parts: &[&str]) -> &Self {
+        assert_eq!(self.code, code, "{}{}", self.text, self.errors);
+        for part in parts {
+            assert!(self.text.contains(part), "no `{part}` in\n{}", self.text);
+        }
+        self
+    }
+
+    /// Checks that the text does not have the part.
+    ///
+    /// # Panics
+    ///
+    /// It does.
+    #[track_caller]
+    pub fn lacks(&self, part: &str) -> &Self {
+        assert!(!self.text.contains(part), "`{part}` in\n{}", self.text);
+        self
+    }
+
     /// The output without the durations, which are the only part that may differ.
     #[must_use]
     pub fn without_time(&self) -> String {
@@ -103,6 +128,18 @@ impl TestRepo {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
         self
+    }
+
+    /// Replaces a part of a file that must be there.
+    ///
+    /// # Panics
+    ///
+    /// It is not there.
+    #[track_caller]
+    pub fn change(&self, path: &str, from: &str, to: &str) -> &Self {
+        let text = self.read(path);
+        assert!(text.contains(from), "no `{from}` in {path}:\n{text}");
+        self.write(path, &text.replacen(from, to, 1))
     }
 
     /// # Panics

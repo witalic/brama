@@ -11,6 +11,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::accept::accept;
 use crate::check::{self, Scope};
 use crate::init;
 use crate::repo::Repo;
@@ -30,7 +31,7 @@ options:
   --skip-corpus     do not run the corpus; the verdict is marked as incomplete
 ";
 
-/// Exit code for a red verdict.
+/// Exit code for a red verdict and for a table that is not settled.
 const RED: u8 = 1;
 /// Exit code when there is no verdict.
 const NO_VERDICT: u8 = 2;
@@ -39,6 +40,7 @@ const NO_VERDICT: u8 = 2;
 pub(crate) struct Options {
     pub json: bool,
     pub scope: Scope,
+    pub raise: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +49,7 @@ enum Command {
     Version,
     Init,
     Check,
+    Accept,
 }
 
 /// Runs the program and returns its exit code.
@@ -73,6 +76,7 @@ pub fn run() -> u8 {
         Command::Version => Ok((format!("brama {}\n", env!("CARGO_PKG_VERSION")), 0)),
         Command::Init => run_init(&folder, &options),
         Command::Check => run_check(&folder, &options, started),
+        Command::Accept => run_accept(&folder, &options),
     };
     let (text, code) = result.unwrap_or_else(|stop| {
         let text = if options.json {
@@ -113,7 +117,7 @@ fn run_check(
 ) -> Result<(String, u8), NoVerdict> {
     let repo = Repo::find(folder)?;
     let config = repo.config()?;
-    let table = repo.table()?;
+    let table = repo.table(&config)?;
     let verdict = check::check(&repo, &config, &table, &options.scope, started)?;
     let text = if options.json {
         verdict.json()
@@ -121,6 +125,20 @@ fn run_check(
         verdict.text()
     };
     Ok((text, if verdict.is_green() { 0 } else { RED }))
+}
+
+fn run_accept(folder: &Path, options: &Options) -> Result<(String, u8), NoVerdict> {
+    let repo = Repo::find(folder)?;
+    let config = repo.config()?;
+    let table = repo.table(&config)?;
+    let only = options.scope.only.as_deref();
+    let accepted = accept(&repo, &config, &table, only, options.raise)?;
+    let text = if options.json {
+        accepted.json()
+    } else {
+        accepted.text()
+    };
+    Ok((text, if accepted.is_settled() { 0 } else { RED }))
 }
 
 fn parse(args: &[String]) -> Result<(Command, Options), String> {
@@ -131,12 +149,13 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
         "--version" | "-V" => return Ok((Command::Version, Options::default())),
         "init" => Command::Init,
         "check" => Command::Check,
-        "accept" | "status" | "diff" => {
+        "accept" => Command::Accept,
+        "status" | "diff" => {
             return Err(format!("`brama {name}` is not implemented in this build"));
         }
         _ => return Err(format!("unknown command `{name}`")),
     };
-    let runs = command == Command::Check;
+    let runs = matches!(command, Command::Check | Command::Accept);
     let mut options = Options::default();
     while let Some(arg) = args.next() {
         match arg {
@@ -144,6 +163,7 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
             "--json" => options.json = true,
             "--skip-corpus" if runs => options.scope.skip_corpus = true,
             "--strict" if command == Command::Check => options.scope.strict = true,
+            "--raise" if command == Command::Accept => options.raise = true,
             "--only" if runs && options.scope.only.is_none() => {
                 options.scope.only = Some(
                     args.next()
@@ -187,6 +207,7 @@ mod tests {
                     skip_corpus: true,
                     strict: true,
                 },
+                raise: false,
             }
         );
     }
@@ -200,6 +221,8 @@ mod tests {
             &["check", "--only"],
             &["check", "--only", "a", "--only", "b"],
             &["init", "--only", "a"],
+            &["check", "--raise"],
+            &["accept", "--strict"],
             &["init", "extra"],
         ] {
             assert!(parsed(args).is_err(), "{args:?}");

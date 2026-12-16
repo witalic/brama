@@ -12,6 +12,7 @@ use std::path::Path;
 
 use crate::repo::{CONFIG, FOLDER, TABLE, git_root};
 use crate::report::{Code, Message, NoVerdict};
+use crate::table::HEADER;
 
 const CONFIG_TEXT: &str = r#"# Brama, stage 1. Every path starts at the repository root and uses `/`.
 version = 1
@@ -26,17 +27,13 @@ version = 1
 # rules = ["F401"]
 # suppressed = "rerun"
 # run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
+# failure_rules = ["invalid-syntax"]
 # corpus_context = ["ruff.toml"]
 #
 # [check.tests]
 # run = ["cargo", "test", "-q"]
 # format = "exit"
 "#;
-
-pub(crate) const TABLE_HEADER: &str = "\
-# Written by `brama accept`. By hand, only lower the numbers and remove entries.
-version = 1
-";
 
 /// Creates `.brama` at the root of the git repository that holds `start`. Returns the
 /// created files.
@@ -59,7 +56,7 @@ pub fn init(start: &Path) -> Result<Vec<String>, NoVerdict> {
     let create = || -> io::Result<()> {
         fs::create_dir_all(root.join(&corpus))?;
         fs::write(root.join(CONFIG), CONFIG_TEXT)?;
-        fs::write(root.join(TABLE), TABLE_HEADER)
+        fs::write(root.join(TABLE), HEADER)
     };
     create().map_err(|e| {
         Message::new(
@@ -81,7 +78,7 @@ mod tests {
     #[test]
     fn the_created_files_are_valid() {
         assert!(Config::parse(CONFIG_TEXT).unwrap().checks.is_empty());
-        assert!(Table::parse(TABLE_HEADER).unwrap().limits.is_empty());
+        assert!(Table::parse(HEADER).unwrap().limits.is_empty());
     }
 
     #[test]

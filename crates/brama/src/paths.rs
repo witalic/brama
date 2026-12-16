@@ -132,6 +132,11 @@ fn slashes(path: &str, windows: bool) -> String {
     }
 }
 
+/// Whether a SARIF address stands on its own, without a base.
+pub(crate) fn is_absolute(uri: &str) -> bool {
+    uri.starts_with('/') || uri.starts_with('\\') || has_drive(uri) || split_scheme(uri).is_some()
+}
+
 /// `C:` is a drive, not a scheme, so a scheme has at least two characters.
 fn split_scheme(uri: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = uri.split_once(':')?;

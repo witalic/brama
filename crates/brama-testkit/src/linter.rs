@@ -10,7 +10,9 @@
 //!
 //! - `@bad(RULE)` or `@bad(RULE,level)`: a finding on this line;
 //! - `@quiet(RULE)` or `@quiet(RULE,level)`: a finding suppressed in the code;
-//! - `@project(RULE)` or `@project(RULE,level)`: a finding without a file.
+//! - `@project(RULE)` or `@project(RULE,level)`: a finding without a file;
+//! - `@quiet-file(RULE)` or `@quiet-file(*)`: every `@bad` of this rule, or of any rule,
+//!   in this file is suppressed.
 //!
 //! `fake-linter convert` reads the `plain` format from standard input and prints the
 //! gate's own format: it stands for a converter that a project brings.
@@ -33,7 +35,10 @@ fake-linter convert
   --with-brama                       read `.brama` too
   --output <file>                    write the report to a file
   --exit-code <n>                    exit with this code whatever was found
-  --corrupt                          print a broken report";
+  --corrupt                          print a broken report
+  --no-runs                          print SARIF without a single run
+  --config <file>                    settings, if the file exists: lines `off <rule>` and
+                                     `max-lines <n>`";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Finding {
@@ -55,6 +60,9 @@ struct Options {
     output: Option<String>,
     exit_code: Option<u8>,
     corrupt: bool,
+    no_runs: bool,
+    off: Vec<String>,
+    max_lines: Option<usize>,
     targets: Vec<String>,
 }
 
@@ -85,6 +93,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             &mut findings,
         );
     }
+    findings.retain(|finding| !options.off.contains(&finding.rule));
     let found = findings.iter().any(|f| !f.suppressed);
 
     let mut report = match options.format.as_str() {
@@ -95,6 +104,9 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     };
     if options.corrupt {
         report = "{ this is not a report".into();
+    }
+    if options.no_runs {
+        report = json!({"version": "2.1.0", "runs": []}).to_string();
     }
     match &options.output {
         Some(path) => fs::write(path, report).map_err(|e| format!("{path}: {e}"))?,
@@ -115,8 +127,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
         output: None,
         exit_code: None,
         corrupt: false,
+        no_runs: false,
+        off: Vec::new(),
+        max_lines: None,
         targets: Vec::new(),
     };
+    let mut config = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = |allowed: &[&str]| -> Result<String, String> {
@@ -141,10 +157,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 options.exit_code = Some(code.parse().map_err(|e| format!("{code}: {e}"))?);
             }
             "--corrupt" => options.corrupt = true,
+            "--no-runs" => options.no_runs = true,
+            "--config" => config = Some(value(&[])?),
             flag if flag.starts_with("--") => {
                 return Err(format!("unknown option {flag}\n{USAGE}"));
             }
             target => options.targets.push(target.into()),
+        }
+    }
+    if let Some(text) = config.and_then(|file| fs::read_to_string(file).ok()) {
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("off", rule)) => options.off.push(rule.trim().into()),
+                Some(("max-lines", n)) => options.max_lines = n.trim().parse().ok(),
+                _ => return Err(format!("unknown setting `{line}`")),
+            }
         }
     }
     Ok(options)
@@ -181,6 +208,21 @@ fn walk(
 }
 
 fn scan(file: &str, text: &str, options: &Options, findings: &mut Vec<Finding>) {
+    if options
+        .max_lines
+        .is_some_and(|max| text.lines().count() > max)
+    {
+        findings.push(Finding {
+            rule: "max-lines".into(),
+            file: Some(file.into()),
+            line: options.max_lines.unwrap_or_default() + 1,
+            level: options.level.clone(),
+            suppressed: false,
+        });
+    }
+    let silent = |rule: &str| {
+        text.contains("@quiet-file(*)") || text.contains(&format!("@quiet-file({rule})"))
+    };
     for (index, line) in text.lines().enumerate() {
         for (at, _) in line.match_indices('@') {
             let rest = &line[at + 1..];
@@ -191,7 +233,7 @@ fn scan(file: &str, text: &str, options: &Options, findings: &mut Vec<Finding>) 
                 continue;
             };
             let (rule, level) = inside.split_once(',').unwrap_or((inside, &options.level));
-            let quiet = kind == "quiet";
+            let quiet = kind == "quiet" || (kind == "bad" && silent(rule));
             if !matches!(kind, "bad" | "quiet" | "project")
                 || (quiet && options.suppressed == "hide")
             {
@@ -368,6 +410,10 @@ mod tests {
             ]
         );
         assert_eq!(found(text, &["--suppressed", "hide"]).len(), 3);
+        let silent = format!("@quiet-file(R1)\n{text}");
+        assert_eq!(found(&silent, &["--suppressed", "hide"]).len(), 2);
+        let silent = format!("@quiet-file(*)\n{text}");
+        assert_eq!(found(&silent, &["--suppressed", "hide"]).len(), 1);
         assert!(
             found(text, &["--suppressed", "open"])
                 .iter()

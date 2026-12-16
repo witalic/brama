@@ -86,6 +86,7 @@ pub struct Check {
     pub fail_on: Level,
     pub rules: BTreeSet<String>,
     pub unproven: BTreeSet<String>,
+    pub failure_rules: BTreeSet<String>,
     pub suppressed: Suppressed,
     pub run_unsuppressed: Option<Vec<String>>,
     pub markers: Vec<Regex>,
@@ -115,6 +116,7 @@ struct RawCheck {
     fail_on: Option<Level>,
     rules: Option<Vec<String>>,
     unproven: Option<Vec<String>>,
+    failure_rules: Option<Vec<String>>,
     suppressed: Option<Suppressed>,
     run_unsuppressed: Option<Vec<String>>,
     markers: Option<Vec<String>>,
@@ -190,10 +192,17 @@ impl Check {
 
         let rules = rule_set("rules", raw.rules)?;
         let unproven = rule_set("unproven", raw.unproven)?;
-        if let Some(rule) = rules.intersection(&unproven).next() {
-            return Err(format!(
-                "rule `{rule}` is both in `rules` and in `unproven`"
-            ));
+        let failure_rules = rule_set("failure_rules", raw.failure_rules)?;
+        for (first, one, second, other) in [
+            ("rules", &rules, "unproven", &unproven),
+            ("rules", &rules, "failure_rules", &failure_rules),
+            ("unproven", &unproven, "failure_rules", &failure_rules),
+        ] {
+            if let Some(rule) = one.intersection(other).next() {
+                return Err(format!(
+                    "rule `{rule}` is both in `{first}` and in `{second}`"
+                ));
+            }
         }
 
         let suppressed = raw.suppressed.unwrap_or(Suppressed::None);
@@ -222,7 +231,11 @@ impl Check {
         }
         let mut markers = Vec::new();
         for text in raw.markers.iter().flatten() {
-            markers.push(Regex::new(text).map_err(|e| format!("`markers`: {e}"))?);
+            let marker = Regex::new(text).map_err(|e| format!("`markers`: {e}"))?;
+            if marker.is_match("") {
+                return Err(format!("`markers`: `{text}` matches an empty line"));
+            }
+            markers.push(marker);
         }
         let markers_in = patterns("markers_in", raw.markers_in)?;
         if by_markers && (markers.is_empty() || markers_in.is_empty()) {
@@ -244,6 +257,23 @@ impl Check {
         for path in &corpus_link {
             paths::check_declared(path).map_err(|e| format!("`corpus_link`: {e}"))?;
         }
+        // A link inside another linked folder would be made in the repository itself.
+        for (i, one) in corpus_link.iter().enumerate() {
+            let inside = |other: &String| {
+                format!("{other}/")
+                    .to_lowercase()
+                    .starts_with(&format!("{one}/").to_lowercase())
+            };
+            if let Some((_, other)) = corpus_link
+                .iter()
+                .enumerate()
+                .find(|(j, other)| *j != i && inside(other))
+            {
+                return Err(format!(
+                    "`corpus_link`: `{other}` is already inside `{one}`"
+                ));
+            }
+        }
         if let Some(args) = &raw.corpus_run {
             command("corpus_run", args)?;
         }
@@ -256,6 +286,7 @@ impl Check {
             fail_on: raw.fail_on.unwrap_or(Level::Warning),
             rules,
             unproven,
+            failure_rules,
             suppressed,
             run_unsuppressed: raw.run_unsuppressed,
             markers,
@@ -277,6 +308,7 @@ fn only_run(raw: &RawCheck) -> Result<(), String> {
         ("fail_on", raw.fail_on.is_some()),
         ("rules", raw.rules.is_some()),
         ("unproven", raw.unproven.is_some()),
+        ("failure_rules", raw.failure_rules.is_some()),
         ("suppressed", raw.suppressed.is_some()),
         ("run_unsuppressed", raw.run_unsuppressed.is_some()),
         ("markers", raw.markers.is_some()),
@@ -382,6 +414,7 @@ fail_on = "warning"
 rules = ["F401", "T201"]
 suppressed = "rerun"
 run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
+failure_rules = ["invalid-syntax"]
 corpus_context = ["ruff.toml"]
 
 [check.eslint]
@@ -393,7 +426,7 @@ corpus_context = ["eslint.config.mjs", "package.json"]
 corpus_link = ["node_modules"]
 
 [check.clippy]
-run = ["cargo", "clippy", "--message-format=json", "-q"]
+run = ["cargo", "clippy", "--message-format=json", "-q", "--", "-W", "clippy::correctness"]
 format = "brama"
 convert = "builtin:cargo"
 rules = ["clippy::len_zero"]
@@ -401,7 +434,7 @@ suppressed = "markers"
 markers = ['#!?\[allow\((?P<rule>clippy::\w+)\)\]']
 markers_in = ["**/*.rs"]
 corpus_context = ["Cargo.toml", "Cargo.lock"]
-corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus"]
+corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
 
 [check.tests]
 run = ["cargo", "test", "-q"]
@@ -490,6 +523,10 @@ format = "exit"
                 "`corpus_link`",
             ),
             (
+                "format = \"sarif\"\ncorpus_link = [\"deps/a\", \"Deps\"]",
+                "`deps/a` is already inside `Deps`",
+            ),
+            (
                 "format = \"sarif\"\ncorpus = \"full\"\ncorpus_link = [\"x\"]",
                 "`corpus_link` has no effect",
             ),
@@ -501,6 +538,18 @@ format = "exit"
             (
                 "format = \"sarif\"\nrules = [\"R\"]\nunproven = [\"R\"]",
                 "both",
+            ),
+            (
+                "format = \"sarif\"\nrules = [\"R\"]\nfailure_rules = [\"R\"]",
+                "both in `rules` and in `failure_rules`",
+            ),
+            (
+                "format = \"exit\"\nfailure_rules = [\"R\"]",
+                "`failure_rules` has no effect",
+            ),
+            (
+                "format = \"sarif\"\nsuppressed = \"markers\"\nmarkers = [\"x*\"]\nmarkers_in = [\"*\"]",
+                "matches an empty line",
             ),
         ] {
             let e = error(&format!("{RUN}{fields}\n"));

@@ -9,8 +9,8 @@
 use serde_json::Value;
 
 use crate::config::Level;
-use crate::finding::{Failure, Finding, Report};
-use crate::paths::Roots;
+use crate::finding::{Failure, Finding, Report, Said};
+use crate::paths::{Roots, is_absolute};
 
 /// # Errors
 ///
@@ -21,6 +21,9 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Report, String> {
         return Err("it is not SARIF 2.1.0".into());
     }
     let runs = root["runs"].as_array().ok_or("it has no `runs`")?;
+    if runs.is_empty() {
+        return Err("its `runs` is empty: the tool did not check anything".into());
+    }
     let mut report = Report::default();
     let mut failed = false;
     let mut details = Vec::new();
@@ -56,14 +59,22 @@ fn read_result(run: &Value, result: &Value, roots: &Roots) -> Result<Finding, St
         .or(described.and_then(|rule| rule["id"].as_str()))
         .filter(|id| !id.is_empty())
         .ok_or("the rule has no name")?;
-    let level = result["level"]
-        .as_str()
-        .or(described.and_then(|rule| rule["defaultConfiguration"]["level"].as_str()));
+    // A result of another kind, such as `pass`, is not a violation. The level of its rule
+    // is about violations, so only its own level counts.
+    let violation = result["kind"].as_str().is_none_or(|kind| kind == "fail");
+    let level = result["level"].as_str().or_else(|| {
+        if violation {
+            described?["defaultConfiguration"]["level"].as_str()
+        } else {
+            Some("note")
+        }
+    });
     let level = match level {
         // `note` is the lowest level that `fail_on` can name.
         Some("none" | "note") => Level::Note,
-        Some("warning") | None => Level::Warning,
+        Some("warning") => Level::Warning,
         Some("error") => Level::Error,
+        None => Level::Warning,
         Some(other) => return Err(format!("unknown level `{other}`")),
     };
     let (file, line) = read_place(run, &result["locations"][0], roots)?;
@@ -108,16 +119,21 @@ fn read_place(
     roots: &Roots,
 ) -> Result<(Option<String>, Option<usize>), String> {
     let physical = &location["physicalLocation"];
-    let artifact = &physical["artifactLocation"];
-    let uri = artifact["uri"].as_str().or_else(|| {
-        let listed = run["artifacts"].get(index(&artifact["index"])?)?;
-        listed["location"]["uri"].as_str()
-    });
-    let Some(uri) = uri else {
+    let mut artifact = &physical["artifactLocation"];
+    if !artifact["uri"].is_string()
+        && let Some(listed) = index(&artifact["index"]).and_then(|i| run["artifacts"].get(i))
+    {
+        artifact = &listed["location"];
+    }
+    let Some(uri) = artifact["uri"].as_str() else {
         if physical.is_object() {
             return Err("its place has no path".into());
         }
         return Ok((None, None));
+    };
+    let uri = match base(run, &artifact["uriBaseId"], BASES) {
+        Some(base) => &join(&base, uri),
+        None => uri,
     };
     Ok((
         Some(roots.relative_uri(uri)?),
@@ -125,9 +141,31 @@ fn read_place(
     ))
 }
 
+/// A base may stand on another base. A report with a longer chain goes in a circle.
+const BASES: usize = 8;
+
+/// The absolute address that the report gives to a base, if it gives one. Without it the
+/// path starts at the root of the repository.
+fn base(run: &Value, id: &Value, depth: usize) -> Option<String> {
+    let base = &run["originalUriBaseIds"][id.as_str()?];
+    let uri = base["uri"].as_str()?;
+    if is_absolute(uri) {
+        return Some(uri.into());
+    }
+    let under = self::base(run, &base["uriBaseId"], depth.checked_sub(1)?)?;
+    Some(join(&under, uri))
+}
+
+fn join(base: &str, uri: &str) -> String {
+    if is_absolute(uri) {
+        return uri.into();
+    }
+    format!("{}/{uri}", base.trim_end_matches('/'))
+}
+
 /// The tool may say that it did not finish, as ESLint does for a file it cannot parse.
 /// Such a file is not among the results.
-fn read_failure(run: &Value, roots: &Roots) -> Option<Vec<String>> {
+fn read_failure(run: &Value, roots: &Roots) -> Option<Vec<Said>> {
     let failed: Vec<&Value> = run["invocations"]
         .as_array()?
         .iter()
@@ -149,11 +187,12 @@ fn read_failure(run: &Value, roots: &Roots) -> Option<Vec<String>> {
         .flatten()
         .filter(|notification| notification["level"] == "error")
         .map(|notification| {
-            let text = message(&notification["message"]);
-            match read_place(run, &notification["locations"][0], roots) {
-                Ok((Some(file), Some(line))) => format!("{file}:{line}  {text}"),
-                Ok((Some(file), None)) => format!("{file}  {text}"),
-                _ => text,
+            let (file, line) =
+                read_place(run, &notification["locations"][0], roots).unwrap_or_default();
+            Said {
+                file,
+                line,
+                text: message(&notification["message"]),
             }
         })
         .collect();
@@ -207,6 +246,69 @@ mod tests {
         ] {
             assert_eq!(one(&rules, &result).level, level, "{result}");
         }
+    }
+
+    #[test]
+    fn a_result_of_another_kind_is_not_a_violation() {
+        let rules = json!([{"id": "A", "defaultConfiguration": {"level": "error"}}]);
+        for (result, level) in [
+            (json!({"ruleId": "A", "kind": "pass"}), Level::Note),
+            (json!({"ruleId": "A", "kind": "notApplicable"}), Level::Note),
+            (json!({"ruleId": "A", "kind": "fail"}), Level::Error),
+            (json!({"ruleId": "A"}), Level::Error),
+            (
+                json!({"ruleId": "A", "kind": "review", "level": "warning"}),
+                Level::Warning,
+            ),
+            (json!({"ruleId": "A", "level": "none"}), Level::Note),
+        ] {
+            assert_eq!(one(&rules, &result).level, level, "{result}");
+        }
+    }
+
+    #[test]
+    fn a_base_with_an_address_moves_the_path() {
+        let file = |bases: Value, location: Value| {
+            let report = read(&json!({
+                "tool": {"driver": {"name": "t"}},
+                "originalUriBaseIds": bases,
+                "artifacts": [{"location": {"uri": "a.py", "uriBaseId": "SRC"}}],
+                "results": [{"ruleId": "A", "locations": [
+                    {"physicalLocation": {"artifactLocation": location}}
+                ]}],
+            }));
+            report.map(|r| r.findings[0].file.clone().unwrap())
+        };
+        let named = json!({"uri": "a.py", "uriBaseId": "SRC"});
+        let direct = json!({"SRC": {"uri": "file:///repo/src/"}});
+        let chain = json!({
+            "ROOT": {"uri": "file:///repo/"},
+            "SRC": {"uri": "src/", "uriBaseId": "ROOT"},
+        });
+        let circle = json!({"SRC": {"uri": "src/", "uriBaseId": "SRC"}});
+        for (bases, location, expected) in [
+            (direct.clone(), named.clone(), "src/a.py"),
+            (chain, named.clone(), "src/a.py"),
+            (direct.clone(), json!({"index": 0}), "src/a.py"),
+            // An absolute address does not need the base.
+            (
+                direct,
+                json!({"uri": "file:///repo/b.py", "uriBaseId": "SRC"}),
+                "b.py",
+            ),
+            // Without an address the path starts at the root.
+            (json!({"SRC": {}}), named.clone(), "a.py"),
+            (json!({}), named.clone(), "a.py"),
+            (circle, named.clone(), "a.py"),
+        ] {
+            assert_eq!(file(bases.clone(), location).unwrap(), expected, "{bases}");
+        }
+        let elsewhere = json!({"SRC": {"uri": "file:///elsewhere/"}});
+        assert!(
+            file(elsewhere, named)
+                .unwrap_err()
+                .contains("outside the repository")
+        );
     }
 
     #[test]
@@ -273,6 +375,7 @@ mod tests {
             "{}",
             "{\"version\": \"2.0.0\", \"runs\": []}",
             "{\"version\": \"2.1.0\"}",
+            "{\"version\": \"2.1.0\", \"runs\": []}",
         ] {
             assert!(parse(text, &roots()).is_err(), "{text}");
         }
@@ -301,9 +404,10 @@ mod tests {
             })
         };
         let failure = read(&run(false)).unwrap().failure.unwrap();
+        assert_eq!(failure.details.len(), 1);
         assert_eq!(
-            failure.details,
-            ["web/broken.js:1  Parsing error: Unexpected token ("]
+            failure.details[0].to_string(),
+            "web/broken.js:1  Parsing error: Unexpected token ("
         );
         assert_eq!(read(&run(true)).unwrap().failure, None);
     }

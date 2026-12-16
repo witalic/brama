@@ -6,45 +6,31 @@
 
 //! Step 2: running checks, reading reports, the verdict. Needs only Rust and git.
 
-use brama_testkit::{Output, TestRepo, fake_linter};
+use brama_testkit::{Output, TestRepo, fake_linter, gate};
 
 const BRAMA: &str = env!("CARGO_BIN_EXE_brama");
 const FRAME: &str = "stage 1, the gate's own files are not signed";
 
-/// A table for `brama.toml` with the fake linter as the program.
 fn check(name: &str, args: &[&str], fields: &str) -> String {
-    let linter = fake_linter(BRAMA);
-    let args: Vec<String> = std::iter::once(linter.as_str())
-        .chain(args.iter().copied())
-        .map(|arg| format!("'{arg}'"))
-        .collect();
-    format!("[check.{name}]\nrun = [{}]\n{fields}\n", args.join(", "))
+    gate::check(BRAMA, name, args, fields)
 }
 
 fn repo(checks: &[String]) -> TestRepo {
-    let repo = TestRepo::new(BRAMA);
-    repo.write(
-        ".brama/brama.toml",
-        &format!("version = 1\n{}", checks.concat()),
-    );
-    repo.write("src/clean.txt", "nothing here\n");
-    repo
+    gate::repo(BRAMA, checks)
 }
 
 /// Runs `brama check` in a repository with one check `lint` over `src`.
 fn lint(args: &[&str], fields: &str, file: &str) -> Output {
     let args: Vec<&str> = args.iter().copied().chain(["src"]).collect();
     let repo = repo(&[check("lint", &args, fields)]);
+    repo.write(".gitignore", "*.sarif\n");
     repo.write("src/a.txt", file);
     repo.brama(&["check"])
 }
 
 #[track_caller]
 fn has(out: &Output, code: i32, parts: &[&str]) {
-    assert_eq!(out.code, code, "{}{}", out.text, out.errors);
-    for part in parts {
-        assert!(out.text.contains(part), "no `{part}` in\n{}", out.text);
-    }
+    out.has(code, parts);
 }
 
 #[test]
@@ -242,6 +228,7 @@ fn b007_for_a_report_that_cannot_be_read() {
         (&["--corrupt"][..], sarif, "it is not JSON"),
         (&["--corrupt", "--exit-code", "0"], sarif, "it is not JSON"),
         (&["--corrupt"], "format = \"brama\"", "line 1: "),
+        (&["--no-runs"], sarif, "its `runs` is empty"),
         (
             &["--format", "none", "--exit-code", "0"],
             sarif,
@@ -282,6 +269,19 @@ fn b007_for_a_report_that_cannot_be_read() {
             out.text
         );
     }
+}
+
+#[test]
+fn scenario_43_a_report_without_runs() {
+    let sarif = "format = \"sarif\"";
+    let out = lint(&["--no-runs", "--exit-code", "0"], sarif, "@bad(R)\n");
+    has(
+        &out,
+        1,
+        &["B007 the report cannot be read: its `runs` is empty: the tool did not check anything"],
+    );
+    // One run with an empty list of results is an ordinary clean report.
+    has(&lint(&[], sarif, "fine\n"), 0, &["GREEN"]);
 }
 
 #[test]
@@ -377,31 +377,43 @@ fn an_old_report_does_not_pass_for_a_new_one() {
     let repo = repo(&[check(
         "lint",
         &["--format", "none", "--exit-code", "0", "src"],
-        "format = \"brama\"\nreport = \"report.txt\"",
+        "format = \"brama\"\nreport = \"out/report.txt\"",
     )]);
-    repo.write("report.txt", "");
+    repo.write(".gitignore", "/out/\n");
+    repo.write("out/report.txt", "");
     has(
         &repo.brama(&["check"]),
         1,
-        &["B007 the report cannot be read: report.txt: "],
+        &["B007 the report cannot be read: out/report.txt: "],
     );
-    assert!(!repo.root.join("report.txt").exists());
+    assert!(!repo.root.join("out/report.txt").exists());
 }
 
 #[test]
-fn a_tracked_file_cannot_be_a_report() {
+fn scenario_45_a_report_that_git_does_not_ignore() {
     let repo = repo(&[check(
         "lint",
-        &["src"],
-        "format = \"brama\"\nreport = \"src/clean.txt\"",
+        &["--output", "ran.txt", "src"],
+        "format = \"brama\"\nreport = \"mine.txt\"",
     )]);
+    repo.write("mine.txt", "my work\n");
+    let refused = |out: &Output| {
+        has(
+            out,
+            2,
+            &[
+                "B009 .brama/brama.toml  [check.lint] `report`: git does not ignore mine.txt",
+                "add mine.txt to .gitignore, or name a file that git ignores",
+            ],
+        );
+        assert_eq!(repo.read("mine.txt"), "my work\n");
+        assert!(!repo.root.join("ran.txt").exists());
+    };
+    refused(&repo.brama(&["check"]));
+    // A tracked file is not ignored, even when `.gitignore` names it.
     repo.commit();
-    has(
-        &repo.brama(&["check"]),
-        2,
-        &["B009 .brama/brama.toml  [check.lint] `report`: git tracks src/clean.txt"],
-    );
-    assert_eq!(repo.read("src/clean.txt"), "nothing here\n");
+    repo.write(".gitignore", "mine.txt\n");
+    refused(&repo.brama(&["check"]));
 }
 
 #[test]
@@ -446,17 +458,23 @@ fn works_from_a_folder_inside_the_repository() {
     );
 }
 
+/// The first run in a project with many violations, before `brama accept --raise`. Every
+/// violation has its own file and rule, so each one is a message.
 #[test]
-fn rules_without_a_corpus_run_make_the_verdict_incomplete() {
-    let repo = repo(&[check(
-        "lint",
-        &["src"],
-        "format = \"sarif\"\nrules = [\"R\"]",
-    )]);
+fn scenario_42_twenty_thousand_violations() {
+    let repo = repo(&[check("lint", &["src"], "format = \"sarif\"")]);
+    for file in 0..200 {
+        let text: String = (0..100).map(|rule| format!("@bad(R{rule})\n")).collect();
+        repo.write(&format!("src/{file}.txt"), &text);
+    }
     let json = repo.brama(&["check", "--json"]).json();
-    assert_eq!(json["complete"], false);
-    assert_eq!(
-        json["incomplete_reasons"][0],
-        "this build does not run the corpus yet"
+    assert_eq!(json["problems"].as_array().unwrap().len(), 20_000);
+    let gate = json["gate_ms"].as_u64().unwrap();
+    eprintln!(
+        "20 000 violations: gate {gate} ms, total {} ms",
+        json["total_ms"]
     );
+    // The limit is for an unoptimized build on a busy machine. Sorting after each message
+    // took half a minute even in an optimized one.
+    assert!(gate < 5_000, "gate {gate} ms");
 }

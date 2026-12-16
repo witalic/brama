@@ -10,11 +10,20 @@
 //! whole segment `**` means zero or more folders, a leading dot is an ordinary character
 //! and letter case matters everywhere.
 
+use std::fmt;
+
 use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern {
+    text: String,
     segments: Vec<Segment>,
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +63,10 @@ impl Pattern {
                 "`{text}`: a pattern names files, so end it with `/**/*`"
             ));
         }
-        Ok(Self { segments })
+        Ok(Self {
+            text: text.into(),
+            segments,
+        })
     }
 
     /// `path` is a path from the repository root with `/` between folders.

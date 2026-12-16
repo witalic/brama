@@ -6,6 +6,8 @@
 
 //! Findings and the gate's own format: one JSON object on a line (section 4).
 
+use std::fmt;
+
 use serde::Deserialize;
 
 use crate::config::Level;
@@ -34,7 +36,25 @@ pub struct Report {
 pub struct Failure {
     pub reason: String,
     /// The tool's own words, one entry for each message.
-    pub details: Vec<String>,
+    pub details: Vec<Said>,
+}
+
+/// A message of a tool about its own failure.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Said {
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub text: String,
+}
+
+impl fmt::Display for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.file, self.line) {
+            (Some(file), Some(line)) => write!(f, "{file}:{line}  {}", self.text),
+            (Some(file), None) => write!(f, "{file}  {}", self.text),
+            _ => f.write_str(&self.text),
+        }
+    }
 }
 
 #[derive(Deserialize)]

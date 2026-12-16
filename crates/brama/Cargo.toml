@@ -17,3 +17,6 @@ toml = "1.2.3"
 
 [dev-dependencies]
 brama-testkit = { path = "../brama-testkit" }
+
+[target."cfg(windows)".dependencies]
+junction = "2.1.0"

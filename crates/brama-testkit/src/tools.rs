@@ -41,51 +41,66 @@ pub fn skip(test: &str, reason: &str) {
     let _ = writeln!(std::io::stderr(), "SKIPPED {test}: {reason}");
 }
 
-/// Puts ESLint from `testbed/node_modules` into the repository: a link, not a copy.
+/// The arguments that run ESLint from `testbed/node_modules` in any folder, for
+/// `brama.toml`: `"npx", "--prefix", …, "eslint", "-f", …`. The repository gets the
+/// settings of ESLint, but neither a copy of the packages nor a link to them.
+///
 /// Without the packages prints why the test is skipped.
 ///
 /// # Panics
 ///
-/// The files cannot be copied or the link cannot be made.
+/// The files cannot be copied.
 #[must_use]
-pub fn add_eslint(test: &str, repo: &TestRepo) -> bool {
+pub fn add_eslint(test: &str, repo: &TestRepo) -> Option<String> {
     if !has_tool(test, "npx") {
-        return false;
+        return None;
     }
     let packages = testbed().join("node_modules");
     if !packages.join("eslint").is_dir() {
         skip(test, "no ESLint, run `npm ci` in testbed/");
-        return false;
+        return None;
     }
     for file in ["package.json", "eslint.config.mjs"] {
         fs::copy(testbed().join(file), repo.root.join(file)).unwrap();
     }
-    repo.write(".gitignore", "/node_modules\n");
-    link_folder(
-        &packages.canonicalize().unwrap(),
-        &repo.root.join("node_modules"),
-    );
-    true
+    let prefix = std::path::absolute(testbed()).unwrap();
+    let prefix = prefix.to_str().unwrap().replace('\\', "/");
+    Some(format!(
+        "\"npx\", \"--prefix\", \"{prefix}\", \"eslint\", \"-f\", \
+         \"{prefix}/node_modules/@microsoft/eslint-formatter-sarif/sarif.js\""
+    ))
 }
 
-#[cfg(windows)]
-fn link_folder(target: &Path, link: &Path) {
-    // A junction needs no special rights, unlike a symbolic link. `mklink` does not take
-    // the long form of a path.
-    let target = target.to_str().unwrap().trim_start_matches(r"\\?\");
-    let status = Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success(), "no junction at {}", link.display());
-}
-
-#[cfg(unix)]
-fn link_folder(target: &Path, link: &Path) {
-    std::os::unix::fs::symlink(target, link).unwrap();
+/// Puts `testbed/node_modules` into the repository as a link. Only scenario 18 needs it.
+///
+/// # Errors
+///
+/// The system refuses the link.
+///
+/// # Panics
+///
+/// `testbed/node_modules` is not there: call `add_eslint` first.
+pub fn link_packages(repo: &TestRepo) -> Result<(), String> {
+    let packages = testbed().join("node_modules").canonicalize().unwrap();
+    let link = repo.root.join("node_modules");
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(packages, link).map_err(|e| e.to_string());
+    // `mklink` is a part of `cmd` and does not take the long form of a path.
+    #[cfg(windows)]
+    {
+        let packages = packages.to_str().unwrap().trim_start_matches(r"\\?\");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(packages)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().into())
+        }
+    }
 }
 
 /// Whether `cargo clippy` can run.

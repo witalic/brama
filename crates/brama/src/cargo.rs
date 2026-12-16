@@ -9,7 +9,7 @@
 use serde_json::Value;
 
 use crate::config::Level;
-use crate::finding::{Failure, Finding, Report};
+use crate::finding::{Failure, Finding, Report, Said};
 use crate::paths::Roots;
 
 /// The name for compiler messages that have no code of their own.
@@ -56,7 +56,7 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Report, String> {
                 findings: Vec::new(),
                 failure: Some(Failure {
                     reason: "the build did not finish".into(),
-                    details: errors.into_iter().map(|(_, _, text)| text).collect(),
+                    details: errors,
                 }),
             })
         }
@@ -126,23 +126,16 @@ fn place(message: &Value) -> Option<(&str, Option<usize>)> {
     Some((span["file_name"].as_str()?, line))
 }
 
-/// An error in words, with its place first to sort by.
-fn explain(message: &Value, roots: &Roots) -> (String, Option<usize>, String) {
+fn explain(message: &Value, roots: &Roots) -> Said {
     let text = message["message"].as_str().unwrap_or_default();
-    let text = match message["code"]["code"].as_str() {
-        Some(code) => format!("error[{code}]: {text}"),
-        None => format!("error: {text}"),
-    };
-    match place(message) {
-        Some((file, line)) => {
-            let file = roots.relative(file).unwrap_or_else(|_| file.into());
-            let shown = match line {
-                Some(line) => format!("{file}:{line}"),
-                None => file.clone(),
-            };
-            (file, line, format!("{shown}  {text}"))
-        }
-        None => (String::new(), None, text),
+    let (file, line) = place(message).unzip();
+    Said {
+        file: file.map(|file| roots.relative(file).unwrap_or_else(|_| file.into())),
+        line: line.flatten(),
+        text: match message["code"]["code"].as_str() {
+            Some(code) => format!("error[{code}]: {text}"),
+            None => format!("error: {text}"),
+        },
     }
 }
 
@@ -220,8 +213,15 @@ mod tests {
         )
         .unwrap();
         assert!(report.findings.is_empty());
+        let details: Vec<_> = report
+            .failure
+            .unwrap()
+            .details
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         assert_eq!(
-            report.failure.unwrap().details,
+            details,
             [
                 "src/a.rs:3  error: unclosed delimiter",
                 "src/z.rs:3  error[E0308]: mismatched types",

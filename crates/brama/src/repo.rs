@@ -6,9 +6,11 @@
 
 //! The repository: its root, the gate's folder, and questions to `git`.
 
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::config::{Config, TextError};
 use crate::report::{Code, Message, NoVerdict};
@@ -21,6 +23,8 @@ pub const TABLE: &str = ".brama/exceptions.toml";
 #[derive(Debug)]
 pub struct Repo {
     pub root: PathBuf,
+    files: OnceCell<BTreeSet<String>>,
+    tracked: OnceCell<BTreeSet<String>>,
 }
 
 impl Repo {
@@ -53,7 +57,11 @@ impl Repo {
             .place(Some(FOLDER), None)
             .into());
         }
-        Ok(Self { root: root.into() })
+        Ok(Self {
+            root: root.into(),
+            files: OnceCell::new(),
+            tracked: OnceCell::new(),
+        })
     }
 
     /// # Errors
@@ -85,12 +93,64 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// B009 if the table cannot be read.
-    pub fn table(&self) -> Result<Table, NoVerdict> {
-        match self.read(TABLE)? {
-            Some(text) => Table::parse(&text).map_err(|e| file_error(TABLE, e)),
-            None => Ok(Table::default()),
+    /// B009 if the table cannot be read, or has an entry that this configuration does not
+    /// allow.
+    pub fn table(&self, config: &Config) -> Result<Table, NoVerdict> {
+        let parse = |text: &str| {
+            let table = Table::parse(text)?;
+            table.suits(config).map(|()| table)
+        };
+        self.read_parsed(TABLE, parse)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// The files that git tracks and the new files that it does not ignore, from the
+    /// root. Asked for once.
+    ///
+    /// # Errors
+    ///
+    /// B012 if git cannot list them.
+    pub fn files(&self) -> Result<&BTreeSet<String>, NoVerdict> {
+        if let Some(files) = self.files.get() {
+            return Ok(files);
         }
+        let args = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ];
+        let files = list(&git(&self.root, args)?);
+        Ok(self.files.get_or_init(|| files))
+    }
+
+    /// The files that git tracks, from the root. Asked for once.
+    ///
+    /// # Errors
+    ///
+    /// B012 if git cannot list them.
+    pub fn tracked(&self) -> Result<&BTreeSet<String>, NoVerdict> {
+        if let Some(files) = self.tracked.get() {
+            return Ok(files);
+        }
+        let files = list(&git(&self.root, ["ls-files", "-z", "--cached"])?);
+        Ok(self.tracked.get_or_init(|| files))
+    }
+
+    /// Reads one of the gate's own files. `None` means that there is no such file.
+    ///
+    /// # Errors
+    ///
+    /// B009 with the file and the line.
+    pub fn read_parsed<T>(
+        &self,
+        path: &str,
+        parse: impl FnOnce(&str) -> Result<T, TextError>,
+    ) -> Result<Option<T>, NoVerdict> {
+        self.read(path)?
+            .map(|text| parse(&text).map_err(|e| file_error(path, e)))
+            .transpose()
     }
 
     fn read(&self, path: &str) -> Result<Option<String>, NoVerdict> {
@@ -127,17 +187,57 @@ pub fn git_root(start: &Path) -> Result<PathBuf, NoVerdict> {
     Ok(root.into())
 }
 
-/// Runs `git` in `folder` and returns what it printed.
+/// Splits what `git ls-files -z` prints.
+fn list(text: &str) -> BTreeSet<String> {
+    text.split('\0')
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
+        .collect()
+}
+
+/// Whether git ignores the file. A file that git tracks is not ignored, whatever
+/// `.gitignore` says.
 ///
 /// # Errors
 ///
-/// B012 if there is no `git` or it refuses: the gate only asks questions that every
-/// work tree can answer.
-pub fn git<S: AsRef<OsStr>>(
+/// B012 if git cannot answer.
+pub fn is_ignored(root: &Path, path: &str) -> Result<bool, NoVerdict> {
+    let output = run_git(root, ["check-ignore", "-q", "--", path])?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(refused(&output, "git cannot say whether a file is ignored")),
+    }
+}
+
+/// Asks `git` about the work tree that holds `folder`.
+fn git<S: AsRef<OsStr>>(
     folder: &Path,
     args: impl IntoIterator<Item = S>,
 ) -> Result<String, NoVerdict> {
-    let output = Command::new("git")
+    let output = run_git(folder, args)?;
+    if !output.status.success() {
+        return Err(refused(&output, "this is not a git work tree"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn refused(output: &Output, what: &str) -> NoVerdict {
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let reason = reason.lines().next().unwrap_or("no reason given").trim();
+    Message::new(
+        Code::B012,
+        format!("{what} ({reason})"),
+        "run brama inside a git repository, or run `git init` first",
+    )
+    .into()
+}
+
+fn run_git<S: AsRef<OsStr>>(
+    folder: &Path,
+    args: impl IntoIterator<Item = S>,
+) -> Result<Output, NoVerdict> {
+    Command::new("git")
         .arg("-C")
         .arg(folder)
         .args(args)
@@ -149,16 +249,6 @@ pub fn git<S: AsRef<OsStr>>(
                 format!("`git` cannot be started: {e}"),
                 "install git and make sure it is in PATH",
             )
-        })?;
-    if !output.status.success() {
-        let reason = String::from_utf8_lossy(&output.stderr);
-        let reason = reason.lines().next().unwrap_or("no reason given").trim();
-        return Err(Message::new(
-            Code::B012,
-            format!("this is not a git work tree ({reason})"),
-            "run brama inside a git repository, or run `git init` first",
-        )
-        .into());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            .into()
+        })
 }

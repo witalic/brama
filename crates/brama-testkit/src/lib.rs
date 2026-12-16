@@ -6,6 +6,7 @@
 
 //! Test support for brama. Nothing here goes into the `brama` binary.
 
+pub mod gate;
 pub mod linter;
 mod repo;
 pub mod tools;
