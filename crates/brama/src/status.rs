@@ -38,6 +38,8 @@ struct CheckStatus {
     failed: Vec<Code>,
     /// Findings under the folder of the gate that were dropped.
     dropped: usize,
+    /// What `brama diff` watches for the owner.
+    watched: Watched,
     /// Only with `--repeat`.
     repeat: Option<Repeat>,
     rules: Vec<RuleStatus>,
@@ -46,14 +48,24 @@ struct CheckStatus {
 #[derive(Debug, Serialize)]
 struct CorpusStatus {
     mode: &'static str,
-    /// Whether the examples run with files of the project around them.
-    settings_in_context: bool,
+    /// Whether the check declares files of the project around the examples.
+    context_declared: bool,
+    environment: &'static str,
+    /// Whether the tool was started on the examples, and how many times.
     ran: bool,
+    runs: usize,
     clean_examples: usize,
     /// Clean examples that held the border in this run.
     clean_proven: usize,
     clean_checked: &'static str,
     problems: usize,
+    problem_codes: BTreeSet<Code>,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct Watched {
+    patterns: Vec<String>,
+    files: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +153,7 @@ pub fn status(
             proof.as_ref(),
             table,
         );
+        status.watched = watched(repo, job.check)?;
         if repeat {
             let again = measure(&job, repo, &roots)?;
             status.repeat = Some(differences(&measured, &again));
@@ -179,10 +192,13 @@ fn describe(
             corpus: None,
             failed: failed(measured),
             dropped: 0,
+            watched: Watched::default(),
             repeat: None,
             rules: vec![rule],
         };
     }
+    let runs = proof.map_or(0, |proof| proof.runs);
+    let problems = proof.map_or(&[][..], |proof| &proof.problems);
     CheckStatus {
         name: name.into(),
         suppressed: match check.suppressed {
@@ -196,9 +212,14 @@ fn describe(
                 CorpusMode::Sparse => "sparse",
                 CorpusMode::Full => "full",
             },
-            settings_in_context: check.corpus == CorpusMode::Full
-                || !check.corpus_context.is_empty(),
-            ran: proof.is_some(),
+            context_declared: !check.corpus_context.is_empty(),
+            environment: match proof.and_then(|proof| proof.assembled) {
+                Some(true) => "assembled",
+                Some(false) => "not_assembled",
+                None => "not_tried",
+            },
+            ran: runs > 0,
+            runs,
             clean_examples: examples.iter().filter(|e| e.is_clean()).count(),
             clean_proven: proof.map_or(0, |proof| proof.clean),
             clean_checked: if check.corpus_isolated {
@@ -206,13 +227,35 @@ fn describe(
             } else {
                 "beside_pair"
             },
-            problems: proof.map_or(0, |proof| proof.problems.len()),
+            problems: problems.len(),
+            problem_codes: problems.iter().map(|problem| problem.code).collect(),
         }),
         failed: failed(measured),
         dropped: measured.dropped,
+        watched: Watched::default(),
         repeat: None,
         rules: rules(name, check, measured, examples, proof, table),
     }
+}
+
+/// The files of the work tree that `brama diff` watches for this check.
+fn watched(repo: &Repo, check: &Check) -> Result<Watched, NoVerdict> {
+    let patterns: BTreeSet<String> = check.watched().map(ToString::to_string).collect();
+    let mut files = Vec::new();
+    if !patterns.is_empty() {
+        for file in repo.files()? {
+            // Git also lists files that are already deleted.
+            if check.watched().any(|pattern| pattern.matches(file))
+                && repo.root.join(file).symlink_metadata().is_ok()
+            {
+                files.push(file.clone());
+            }
+        }
+    }
+    Ok(Watched {
+        patterns: patterns.into_iter().collect(),
+        files,
+    })
 }
 
 fn failed(measured: &Measured) -> Vec<Code> {
@@ -251,6 +294,7 @@ fn rules(
         }
     }
 
+    let ran = proof.is_some_and(|proof| proof.runs > 0);
     let mentioned = seen
         .iter()
         .flat_map(BTreeMap::keys)
@@ -270,7 +314,7 @@ fn rules(
                 .unwrap_or_default();
             RuleStatus {
                 rule: rule.into(),
-                state: state(check, rule, examples, proof.is_some(), fired),
+                state: state(check, rule, examples, ran, fired),
                 examples,
                 fired,
                 exceptions: exceptions.remove(rule).unwrap_or_default(),
@@ -315,14 +359,22 @@ fn differences(first: &Measured, second: &Measured) -> Repeat {
             let keys: BTreeSet<&Key> = first.keys().chain(second.keys()).collect();
             for key in keys {
                 let (one, other) = (lines(first, key), lines(second, key));
-                if one != other {
-                    let file = key.file.as_deref().unwrap_or("the whole project");
-                    differences.push(format!(
-                        "{} {file}: {} and {}",
-                        key.rule,
-                        one.0.len() + one.1.len(),
-                        other.0.len() + other.1.len()
-                    ));
+                let file = key.file.as_deref().unwrap_or("the whole project");
+                for (category, one, other) in
+                    [("open", one.0, other.0), ("suppressed", one.1, other.1)]
+                {
+                    for (run, lines) in [
+                        ("first", beyond(&one, &other)),
+                        ("second", beyond(&other, &one)),
+                    ] {
+                        if !lines.is_empty() {
+                            differences.push(format!(
+                                "{} {file}: {category}, only in the {run} run: {}",
+                                key.rule,
+                                lines.join(", ")
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -334,6 +386,23 @@ fn differences(first: &Measured, second: &Measured) -> Repeat {
         same: differences.is_empty(),
         differences,
     }
+}
+
+/// The lines of `one` that `other` does not have, each as many times as it is missing.
+/// Both are in order.
+fn beyond(one: &[Option<usize>], other: &[Option<usize>]) -> Vec<String> {
+    let mut other = other.iter().peekable();
+    let mut lines = Vec::new();
+    for line in one {
+        while other.next_if(|next| *next < line).is_some() {}
+        if other.next_if_eq(&line).is_none() {
+            lines.push(match line {
+                Some(line) => format!("line {line}"),
+                None => "without a line".into(),
+            });
+        }
+    }
+    lines
 }
 
 /// The lines of the findings with one key, in order: a tool may print them in any.
@@ -373,6 +442,7 @@ impl CheckStatus {
         if let Some(corpus) = &self.corpus {
             corpus.describe(&mut facts);
         }
+        facts.push(self.watched.text());
         if !self.failed.is_empty() {
             let codes: Vec<_> = self.failed.iter().map(|code| format!("{code:?}")).collect();
             facts.push(format!(
@@ -432,21 +502,56 @@ impl CheckStatus {
     }
 }
 
+impl Watched {
+    fn text(&self) -> String {
+        /// The text form names this many files; JSON has all of them.
+        const FILES: usize = 5;
+
+        if self.files.is_empty() {
+            let why = if self.patterns.is_empty() {
+                "`watch` and `corpus_context` are empty".into()
+            } else {
+                format!("no file matches {}", self.patterns.join(", "))
+            };
+            return format!("`brama diff` watches: NO FILES, {why}");
+        }
+        let mut text = format!(
+            "`brama diff` watches: {}",
+            self.files[..self.files.len().min(FILES)].join(", ")
+        );
+        if self.files.len() > FILES {
+            let _ = write!(text, " and {} more", self.files.len() - FILES);
+        }
+        text
+    }
+}
+
 impl CorpusStatus {
     fn describe(&self, facts: &mut Vec<String>) {
         let mode = if self.mode == "full" {
             "full, a copy of the whole project"
-        } else if self.settings_in_context {
+        } else if self.context_declared {
             "sparse, tool settings in context"
         } else {
             "sparse, NO tool settings in context: examples run with the defaults of the tool"
         };
+        let broken = if self.environment == "not_assembled" {
+            "; environment NOT ASSEMBLED"
+        } else {
+            ""
+        };
         let not_run = if self.ran { "" } else { "; not run" };
-        facts.push(format!("corpus: {mode}{not_run}"));
+        facts.push(format!("corpus: {mode}{broken}{not_run}"));
         if self.problems > 0 {
+            let codes: Vec<_> = self
+                .problem_codes
+                .iter()
+                .map(|code| format!("{code:?}"))
+                .collect();
             facts.push(format!(
-                "corpus problems: {} — see `brama check`",
-                self.problems
+                "corpus problems: {} ({}) — see `brama check`",
+                self.problems,
+                codes.join(", ")
             ));
         }
         if self.clean_examples > 0 && !self.ran {
@@ -533,4 +638,64 @@ fn column(text: &str, width: usize) -> String {
         spaces.max(2)
     };
     format!("{text}{}", " ".repeat(spaces))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Level;
+    use crate::finding::Finding;
+    use crate::table::count;
+    use std::time::Duration;
+
+    fn measured(findings: &[(usize, bool)]) -> Measured {
+        let findings: Vec<_> = findings
+            .iter()
+            .map(|(line, suppressed)| Finding {
+                rule: "A".into(),
+                file: Some("a.py".into()),
+                line: Some(*line),
+                level: Level::Error,
+                message: String::new(),
+                suppressed: *suppressed,
+            })
+            .collect();
+        Measured {
+            counts: Ok(count("c", &findings)),
+            dropped: 0,
+            open: None,
+            run: Duration::ZERO,
+            rerun: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn differences_name_lines_and_categories() {
+        let compare = |one: &[(usize, bool)], other: &[(usize, bool)]| {
+            differences(&measured(one), &measured(other)).differences
+        };
+        assert_eq!(
+            compare(&[(1, false)], &[(2, false)]),
+            [
+                "A a.py: open, only in the first run: line 1",
+                "A a.py: open, only in the second run: line 2",
+            ]
+        );
+        assert_eq!(
+            compare(&[(1, false)], &[(1, true)]),
+            [
+                "A a.py: open, only in the first run: line 1",
+                "A a.py: suppressed, only in the second run: line 1",
+            ]
+        );
+        assert_eq!(
+            compare(
+                &[(1, false), (1, false), (3, false)],
+                &[(3, false), (1, false)]
+            ),
+            ["A a.py: open, only in the first run: line 1"]
+        );
+        // The same findings in another order.
+        assert!(compare(&[(1, false), (3, false)], &[(3, false), (1, false)]).is_empty());
+    }
 }

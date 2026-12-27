@@ -71,6 +71,11 @@ pub struct Proof {
     pub rules: BTreeMap<String, usize>,
     /// The number of clean examples that held the border of a pair that fired.
     pub clean: usize,
+    /// Whether the environment was assembled. `None` when there was nothing to assemble it
+    /// for.
+    pub assembled: Option<bool>,
+    /// How many times the tool was started on the examples.
+    pub runs: usize,
 }
 
 /// Runs the corpus of one check.
@@ -112,8 +117,9 @@ pub fn run(
     let mut fired = BTreeSet::new();
     let mut clean = BTreeSet::new();
     for group in runs {
-        match run_group(repo, job, group, environment)? {
+        match run_group(repo, job, group, environment, &mut proof.runs)? {
             Ok((problems, shown)) => {
+                proof.assembled = Some(true);
                 proof.problems.extend(problems);
                 let Some(shown) = shown else {
                     // This run showed nothing about the examples in it, and that is already
@@ -132,6 +138,7 @@ pub fn run(
             }
             // The next run would stop at the same place.
             Err(problem) => {
+                proof.assembled = Some(false);
                 proof.problems.push(*problem);
                 return Ok(proof);
             }
@@ -179,6 +186,7 @@ fn run_group(
     job: &Job,
     group: &[(&Placed, &Vec<u8>)],
     environment: &Environment,
+    runs: &mut usize,
 ) -> Result<Result<Group, Box<Message>>, NoVerdict> {
     let mut problems = Vec::new();
     let mut there: Vec<Placed> = Vec::new();
@@ -250,6 +258,7 @@ fn run_group(
         return Ok(Ok((problems, Some(Shown::default()))));
     }
 
+    *runs += 1;
     let ran = job.run(Which::Corpus, tree.root(), &Roots::new(tree.root()))?;
     match ran.answer {
         Ok(findings) => {

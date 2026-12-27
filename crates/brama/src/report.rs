@@ -44,6 +44,8 @@ pub enum Code {
     B011,
     /// A command is missing or this is not a git repository. No verdict.
     B012,
+    /// `brama accept` refused because of another process. The table is as it was.
+    B013,
     /// The table allows more than there is.
     B101,
     /// Findings under `.brama` were dropped.

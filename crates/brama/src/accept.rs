@@ -15,7 +15,7 @@ use crate::check::{measure, prepare};
 use crate::config::{Config, Format};
 use crate::lock::Lock;
 use crate::paths::Roots;
-use crate::repo::{Repo, TABLE, file_error};
+use crate::repo::{CONFIG, Repo, TABLE, file_error};
 use crate::report::{Code, FRAME, Message, NoVerdict, STAGE, in_order, to_json, write_by_check};
 use crate::table::{Change, Table, compare};
 
@@ -66,20 +66,28 @@ pub fn accept(
     let mut written = false;
     let mut update = || -> Result<Option<Message>, NoVerdict> {
         let Some(lock) = Lock::take(&repo.root.join(TABLE)).map_err(not_written)? else {
-            return Ok(Some(try_again(
-                "another `brama accept` is writing the table",
+            return Ok(Some(refuse(
+                TABLE,
+                "another process holds the lock of the table, nothing was written",
                 &format!(
-                    "run `brama accept` again; if no other one is running, remove {TABLE}.lock"
+                    "see whether another `brama accept` is running, and if not, remove {TABLE}.lock"
                 ),
             )));
         };
+        if repo.config_changed()? {
+            return Ok(Some(refuse(
+                CONFIG,
+                "the configuration changed while the checks were running, nothing was written",
+                AGAIN,
+            )));
+        }
         let now = repo.table(config)?;
         if let Some((job, _)) = settled.iter().find(|(job, _)| !now.agrees(table, job.name)) {
             let reason = format!(
                 "the entries of `{}` changed while the checks were running, nothing was written",
                 job.name
             );
-            return Ok(Some(try_again(&reason, "run `brama accept` again")));
+            return Ok(Some(refuse(TABLE, &reason, AGAIN)));
         }
         let mut new = now.clone();
         for (job, counts) in &settled {
@@ -126,9 +134,11 @@ fn not_written(error: io::Error) -> NoVerdict {
     .into()
 }
 
-/// The command refuses, and the table stays as the other process left it.
-fn try_again(reason: &str, advice: &str) -> Message {
-    Message::new(Code::B009, reason, advice).place(Some(TABLE), None)
+const AGAIN: &str = "run `brama accept` again to count the findings of the present state";
+
+/// The table stays as the other process left it.
+fn refuse(file: &str, reason: &str, advice: &str) -> Message {
+    Message::new(Code::B013, reason, advice).place(Some(file), None)
 }
 
 impl Accepted {

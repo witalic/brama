@@ -93,6 +93,7 @@ pub struct Check {
     pub markers_in: Vec<Pattern>,
     pub corpus: CorpusMode,
     pub corpus_context: Vec<Pattern>,
+    pub watch: Vec<Pattern>,
     pub corpus_link: Vec<String>,
     pub corpus_isolated: bool,
     pub corpus_run: Option<Vec<String>>,
@@ -123,6 +124,7 @@ struct RawCheck {
     markers_in: Option<Vec<String>>,
     corpus: Option<CorpusMode>,
     corpus_context: Option<Vec<String>>,
+    watch: Option<Vec<String>>,
     corpus_link: Option<Vec<String>>,
     corpus_isolated: Option<bool>,
     corpus_run: Option<Vec<String>>,
@@ -163,6 +165,11 @@ impl Config {
 }
 
 impl Check {
+    /// The patterns of the files whose change `brama diff` shows.
+    pub fn watched(&self) -> impl Iterator<Item = &Pattern> {
+        self.watch.iter().chain(&self.corpus_context)
+    }
+
     fn from_raw(raw: RawCheck) -> Result<Self, String> {
         command("run", &raw.run)?;
         if raw.format == Format::Exit {
@@ -293,6 +300,7 @@ impl Check {
             markers_in,
             corpus,
             corpus_context: patterns("corpus_context", raw.corpus_context)?,
+            watch: patterns("watch", raw.watch)?,
             corpus_link,
             corpus_isolated: raw.corpus_isolated.unwrap_or(false),
             corpus_run: raw.corpus_run,
@@ -439,6 +447,7 @@ corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", 
 [check.tests]
 run = ["cargo", "test", "-q"]
 format = "exit"
+watch = ["Cargo.toml"]
 "##,
         )
         .unwrap();
@@ -518,6 +527,7 @@ format = "exit"
                 "format = \"sarif\"\ncorpus_context = [\"../x\"]",
                 "`corpus_context`",
             ),
+            ("format = \"exit\"\nwatch = [\"a//b\"]", "`watch`"),
             (
                 "format = \"sarif\"\ncorpus_link = [\"/abs\"]",
                 "`corpus_link`",

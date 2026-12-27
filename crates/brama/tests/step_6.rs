@@ -386,3 +386,105 @@ fn nothing_runs() {
     );
     diff(&repo).has(1, &["    tests   field-changed     run  ["]);
 }
+
+#[test]
+fn scenario_57_settings_of_the_tests() {
+    let repo = branch();
+    repo.write("tests.toml", "all\n");
+    repo.change(
+        CONFIG,
+        "format = \"exit\"",
+        "format = \"exit\"\nwatch = [\"tests.toml\"]",
+    );
+    repo.commit().git(&["branch", "-f", "main"]);
+    repo.brama(&["status"]).has(
+        0,
+        &["`brama diff` watches: tests.toml\n    tests     unproven"],
+    );
+    repo.write("tests.toml", "only the quick ones\n");
+    repo.brama(&["check"]).has(0, &["GREEN"]);
+    diff(&repo).has(
+        1,
+        &["  UNCLEAR\n    tests   context-changed   tests.toml\n"],
+    );
+}
+
+#[test]
+fn scenario_58_what_is_watched() {
+    let repo = branch();
+    let with = |watch: &str| format!("format = \"exit\"\nwatch = {watch}");
+    repo.change(CONFIG, "format = \"exit\"", &with("['a', 'b']"));
+    diff(&repo).has(
+        0,
+        &["  STRONGER\n    tests   watch-widened     a\n    tests   watch-widened     b\n"],
+    );
+    repo.commit().git(&["branch", "-f", "main"]);
+    repo.change(CONFIG, "['a', 'b']", "['b']");
+    diff(&repo).has(
+        1,
+        &["  WEAKER\n    tests   watch-narrowed    a\nsummary: 1 weaker"],
+    );
+}
+
+#[test]
+fn scenario_59_a_watched_file_that_does_not_exist_yet() {
+    let repo = branch();
+    repo.change(
+        CONFIG,
+        "format = \"exit\"",
+        "format = \"exit\"\nwatch = ['later.conf']",
+    );
+    repo.commit().git(&["branch", "-f", "main"]);
+    repo.brama(&["check"])
+        .has(0, &["GREEN", "0 problems, 0 notes"]);
+    diff(&repo).has(0, &["0 weaker, 0 unclear, 0 stronger"]);
+    repo.write("later.conf", "");
+    diff(&repo).has(1, &["    tests   context-changed   later.conf (added)\n"]);
+}
+
+#[test]
+fn scenario_61_a_check_removed_with_its_entries() {
+    let repo = branch();
+    let config = repo.read(CONFIG);
+    let (start, end) = (
+        config.find("[check.js]").unwrap(),
+        config.find("[check.rs]").unwrap(),
+    );
+    repo.write(CONFIG, &format!("{}{}", &config[..start], &config[end..]));
+    repo.brama(&["accept"])
+        .has(0, &["js  no-console web/main.txt  open 1 -> 0"]);
+    assert_eq!(
+        changes(&repo),
+        "  WEAKER
+    js      check-removed
+    js      rule-undeclared   no-console
+    js      example-removed   bad.txt (expected: no-console)
+summary: 3 weaker, 0 unclear, 0 stronger
+"
+    );
+}
+
+#[test]
+fn scenario_62_settings_of_a_check_with_a_full_corpus() {
+    let repo = gate::repo(
+        BRAMA,
+        &[gate::check(
+            BRAMA,
+            "lint",
+            &["--config", "lint.conf", "src"],
+            "format = 'sarif'\nrules = ['R']\ncorpus = 'full'\nwatch = ['lint.conf']",
+        )],
+    );
+    repo.write("lint.conf", "max-lines 100\n");
+    repo.write("src/a.txt", "@bad(OTHER)\n");
+    repo.write(
+        ".brama/corpus/lint/examples.toml",
+        "[[example]]\nfile = 'bad.txt'\nplace = 'src/bad.txt'\nexpect = ['R']\n",
+    );
+    repo.write(".brama/corpus/lint/bad.txt", "@bad(R)\n");
+    repo.commit().git(&["checkout", "-q", "-b", "work"]);
+    repo.brama(&["check"]).has(1, &["B001 src/a.txt:1  OTHER"]);
+    repo.write("lint.conf", "off OTHER\n");
+    repo.brama(&["check"]).has(0, &["GREEN"]);
+    diff(&repo).has(1, &["    lint    context-changed   lint.conf\n"]);
+}

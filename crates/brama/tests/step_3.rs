@@ -573,7 +573,7 @@ fn scenario_52_two_accepts_for_one_check() {
     slow.finish().has(
         1,
         &[
-            "B009 .brama/exceptions.toml  the entries of `py` changed while the checks were running, nothing was written",
+            "B013 .brama/exceptions.toml  the entries of `py` changed while the checks were running, nothing was written",
             "run `brama accept` again",
             "0 lowered, 0 raised, 1 unresolved; .brama/exceptions.toml unchanged",
         ],
@@ -609,8 +609,8 @@ fn a_lock_that_stays_is_named() {
     run(&repo, &["accept"]).has(
         1,
         &[
-            "B009 .brama/exceptions.toml  another `brama accept` is writing the table",
-            "if no other one is running, remove .brama/exceptions.toml.lock",
+            "B013 .brama/exceptions.toml  another process holds the lock of the table, nothing was written",
+            "see whether another `brama accept` is running, and if not, remove .brama/exceptions.toml.lock",
         ],
     );
     assert_eq!(repo.read(TABLE), gate::TABLE);
@@ -638,4 +638,30 @@ fn scenario_53_accept_does_not_run_checks_without_findings() {
         run(&repo, &["accept", "--only", "tests"]).has(0, &["unchanged"]);
     }
     assert!(!repo.root.join("never.started").exists());
+}
+
+/// The first command does not know the new check, so it must not touch its exception.
+#[test]
+fn scenario_55_the_configuration_changes_while_accept_runs() {
+    let repo = slow_py();
+    let slow = repo.start(&["accept"]);
+    repo.wait_for("go.started");
+    repo.write("src/new.txt", "@bad(R)\n");
+    let config = repo.read(CONFIG);
+    let added = gate::check(BRAMA, "added", &["src"], "format = \"sarif\"");
+    repo.write(CONFIG, &format!("{config}{added}"));
+    run(&repo, &["accept", "--only", "added", "--raise"])
+        .has(0, &["added  R src/new.txt  open 0 -> 1"]);
+    let table = repo.read(TABLE);
+    repo.write("go", "");
+    slow.finish().has(
+        1,
+        &[
+            "B013 .brama/brama.toml  the configuration changed while the checks were running, nothing was written",
+            "run `brama accept` again",
+            "0 lowered, 0 raised, 1 unresolved; .brama/exceptions.toml unchanged",
+        ],
+    );
+    assert_eq!(repo.read(TABLE), table);
+    run(&repo, &["check", "--only", "added"]).has(0, &["GREEN"]);
 }

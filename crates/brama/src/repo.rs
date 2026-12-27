@@ -27,39 +27,41 @@ pub struct Repo {
     pub root: PathBuf,
     files: OnceCell<BTreeSet<String>>,
     tracked: OnceCell<BTreeSet<String>>,
+    /// The text of the configuration as this run has read it.
+    config: OnceCell<String>,
 }
 
 impl Repo {
-    /// Climbs from `start` to the first folder that has `.brama`.
+    /// Takes the root of the git repository that holds `start`. The gate of a repository
+    /// around it is somebody else's.
     ///
     /// # Errors
     ///
-    /// B012 outside a git repository, B009 without a usable `.brama`.
+    /// B012 outside a git repository, B009 if this repository has no `.brama` at its root.
     pub fn find(start: &Path) -> Result<Self, NoVerdict> {
-        let Some(root) = start
+        let root = git_root(start)?;
+        if root.join(FOLDER).is_dir() {
+            return Ok(Self::at(root));
+        }
+        let misplaced = start
             .ancestors()
-            .find(|folder| folder.join(FOLDER).is_dir())
-        else {
-            git_root(start)?;
-            return Err(Message::new(
-                Code::B009,
-                "there is no `.brama` folder here or above",
-                "run `brama init` to create it",
-            )
-            .into());
-        };
-        // Empty output means that `root` is the top of the work tree.
-        let up = git(root, ["rev-parse", "--show-cdup"])?;
-        if !up.trim().is_empty() {
-            return Err(Message::new(
+            .take_while(|folder| *folder != root)
+            .any(|folder| folder.join(FOLDER).is_dir());
+        Err(if misplaced {
+            Message::new(
                 Code::B009,
                 "the `.brama` folder is not at the root of the git repository",
                 "move `.brama` to the root of the repository",
             )
             .place(Some(FOLDER), None)
-            .into());
+        } else {
+            Message::new(
+                Code::B009,
+                "there is no `.brama` folder at the root of this git repository",
+                "run `brama init` to create it",
+            )
         }
-        Ok(Self::at(root.into()))
+        .into())
     }
 
     /// A repository whose root is known. It may have no `.brama`.
@@ -69,6 +71,7 @@ impl Repo {
             root,
             files: OnceCell::new(),
             tracked: OnceCell::new(),
+            config: OnceCell::new(),
         }
     }
 
@@ -94,7 +97,17 @@ impl Repo {
             .place(Some(CONFIG), None)
             .into());
         }
+        self.config.get_or_init(|| text);
         Ok(config)
+    }
+
+    /// Whether the configuration on the disk is no longer the one that this run has read.
+    ///
+    /// # Errors
+    ///
+    /// B009 if it cannot be read.
+    pub fn config_changed(&self) -> Result<bool, NoVerdict> {
+        Ok(self.read(CONFIG)?.as_ref() != self.config.get())
     }
 
     /// No table is the same as an empty table: nothing is allowed.

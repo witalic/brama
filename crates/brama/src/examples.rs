@@ -265,7 +265,7 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
                         example,
                         Code::B004,
                         "the expected rule did not fire on this example",
-                        "correct the example, or turn the rule on in the settings of the tool",
+                        "correct the example, turn the rule on in the settings of the tool, or give the example a `place` where the command of the check reads it",
                     )
                     .rule(rule),
                 );

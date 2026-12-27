@@ -29,7 +29,7 @@ pub struct State {
     /// The examples of each check that has any.
     pub examples: BTreeMap<String, Vec<Example>>,
     /// What the files hold, by path: the files of the examples and the files that a check
-    /// declares as context. A file that is not there is not in the map.
+    /// watches. A file that is not there is not in the map.
     pub contents: BTreeMap<String, String>,
 }
 
@@ -65,6 +65,8 @@ pub enum Kind {
     SuppressedStronger,
     FieldChanged,
     ContextChanged,
+    WatchNarrowed,
+    WatchWidened,
 }
 
 impl Kind {
@@ -77,7 +79,8 @@ impl Kind {
             | Self::ExampleRemoved
             | Self::LimitRaised
             | Self::FailOnRaised
-            | Self::SuppressedWeaker => Class::Weaker,
+            | Self::SuppressedWeaker
+            | Self::WatchNarrowed => Class::Weaker,
             Self::ExpectChanged
             | Self::ExampleChanged
             | Self::FieldChanged
@@ -87,7 +90,8 @@ impl Kind {
             | Self::ExampleAdded
             | Self::LimitLowered
             | Self::FailOnLowered
-            | Self::SuppressedStronger => Class::Stronger,
+            | Self::SuppressedStronger
+            | Self::WatchWidened => Class::Stronger,
         }
     }
 
@@ -111,6 +115,8 @@ impl Kind {
             Self::SuppressedStronger => "suppressed-stronger",
             Self::FieldChanged => "field-changed",
             Self::ContextChanged => "context-changed",
+            Self::WatchNarrowed => "watch-narrowed",
+            Self::WatchWidened => "watch-widened",
         }
     }
 }
@@ -206,6 +212,8 @@ impl fmt::Display for Change {
             | Kind::FailOnLowered
             | Kind::SuppressedWeaker
             | Kind::SuppressedStronger => write!(f, "{was} -> {now}"),
+            Kind::WatchNarrowed => f.write_str(&was),
+            Kind::WatchWidened => f.write_str(&now),
             Kind::ContextChanged if self.was.is_null() => f.write_str(" (added)"),
             Kind::ContextChanged if self.now.is_null() => f.write_str(" (removed)"),
             _ => Ok(()),
@@ -273,7 +281,7 @@ pub fn changes(old: &State, new: &State) -> Vec<Change> {
         compare_examples(name, &one, &other, &mut changes);
         context(name, &one, &other, &mut changes);
     }
-    limits(&old.table, &new.table, &mut changes);
+    limits(old, new, &mut changes);
     changes.sort_by(|a, b| a.order().cmp(&b.order()));
     changes
 }
@@ -283,7 +291,7 @@ struct Side<'a> {
     check: Option<&'a Check>,
     rules: BTreeSet<&'a String>,
     examples: BTreeMap<&'a str, &'a Example>,
-    context: &'a [Pattern],
+    watched: Vec<&'a Pattern>,
     contents: &'a BTreeMap<String, String>,
 }
 
@@ -299,7 +307,7 @@ impl<'a> Side<'a> {
                 .flatten()
                 .map(|example| (example.file.as_str(), example))
                 .collect(),
-            context: check.map_or(&[], |check| &check.corpus_context),
+            watched: check.into_iter().flat_map(Check::watched).collect(),
             contents: &state.contents,
         }
     }
@@ -355,13 +363,13 @@ fn compare_examples(name: &str, old: &Side, new: &Side, changes: &mut Vec<Change
     }
 }
 
-/// A file belongs to the context if a pattern of either state names it.
+/// A file is watched if a pattern of either state names it.
 fn context(name: &str, old: &Side, new: &Side, changes: &mut Vec<Change>) {
     let files: BTreeSet<&String> = old.contents.keys().chain(new.contents.keys()).collect();
     for file in files {
         let (was, now) = (old.contents.get(file), new.contents.get(file));
         let named = || {
-            let mut patterns = old.context.iter().chain(new.context);
+            let mut patterns = old.watched.iter().chain(&new.watched);
             patterns.any(|pattern| pattern.matches(file))
         };
         if was != now && named() {
@@ -371,10 +379,13 @@ fn context(name: &str, old: &Side, new: &Side, changes: &mut Vec<Change>) {
     }
 }
 
-fn limits(old: &Table, new: &Table, changes: &mut Vec<Change>) {
-    let keys: BTreeSet<&Key> = old.limits.keys().chain(new.limits.keys()).collect();
+fn limits(old: &State, new: &State, changes: &mut Vec<Change>) {
+    let (before, after) = (&old.table, &new.table);
+    let keys: BTreeSet<&Key> = before.limits.keys().chain(after.limits.keys()).collect();
     for key in keys {
-        let (was, now) = (old.limit(key), new.limit(key));
+        // Without its check an entry limits nothing, so its loss is not an improvement.
+        let checked = new.config.checks.contains_key(&key.check);
+        let (was, now) = (before.limit(key), after.limit(key));
         for (counter, was, now) in [
             ("open", was.open, now.open),
             ("suppressed", was.suppressed, now.suppressed),
@@ -384,6 +395,9 @@ fn limits(old: &Table, new: &Table, changes: &mut Vec<Change>) {
                 std::cmp::Ordering::Greater => Kind::LimitLowered,
                 std::cmp::Ordering::Equal => continue,
             };
+            if kind == Kind::LimitLowered && !checked {
+                continue;
+            }
             changes.push(
                 Change::new(kind, &key.check)
                     .rule(&key.rule)
@@ -414,6 +428,18 @@ fn settings(name: &str, old: &Check, new: &Check, changes: &mut Vec<Change>) {
         };
         let (was, now) = (way(old.suppressed), way(new.suppressed));
         changes.push(Change::new(kind, name).field("suppressed", was, now));
+    }
+    let texts = |check: &Check| -> BTreeSet<String> {
+        check.watch.iter().map(ToString::to_string).collect()
+    };
+    let (was, now) = (texts(old), texts(new));
+    for pattern in was.difference(&now) {
+        let change = Change::new(Kind::WatchNarrowed, name);
+        changes.push(change.field("watch", json!(pattern), Value::Null));
+    }
+    for pattern in now.difference(&was) {
+        let change = Change::new(Kind::WatchWidened, name);
+        changes.push(change.field("watch", Value::Null, json!(pattern)));
     }
     for ((field, was), (_, now)) in fields(old).into_iter().zip(fields(new)) {
         if was != now {
@@ -465,6 +491,7 @@ fn fields(check: &Check) -> Vec<(&'static str, Value)> {
         markers_in,
         corpus,
         corpus_context,
+        watch: _,
         corpus_link,
         corpus_isolated,
         corpus_run,
@@ -711,6 +738,11 @@ suppressed = 1
                 ],
             ),
             (
+                "format = 'sarif'",
+                "format = 'sarif'\nwatch = ['new/*', 'a']",
+                &["watch-widened a", "watch-widened new/*"],
+            ),
+            (
                 "['lint', '.']",
                 "['lint', 'src']",
                 &["field-changed run  [lint, .] -> [lint, src]"],
@@ -769,6 +801,25 @@ suppressed = 1
     }
 
     #[test]
+    fn a_pattern_that_is_no_longer_watched() {
+        let with = |watch: &str| {
+            let config = CONFIG.replace("format = 'sarif'", &format!("format = 'sarif'\n{watch}"));
+            state(&config, EXAMPLES, TABLE)
+        };
+        let old = with("watch = ['tests.toml']");
+        let mut new = with("");
+        // The file changed together with it, and the old state still names the file.
+        new.contents.insert("tests.toml".into(), "9".into());
+        assert_eq!(
+            short(&old, &new),
+            [
+                "watch-narrowed tests.toml",
+                "context-changed tests.toml (added)"
+            ]
+        );
+    }
+
+    #[test]
     fn a_check_that_comes_or_goes() {
         let empty = state("", "", "");
         assert_eq!(
@@ -779,8 +830,6 @@ suppressed = 1
                 "rule-undeclared B",
                 "example-removed a.py (expected: A, B)",
                 "example-removed clean.py (clean)",
-                "limit-lowered A x.py  open 2 -> 0",
-                "limit-lowered A x.py  suppressed 1 -> 0",
             ]
         );
         assert_eq!(

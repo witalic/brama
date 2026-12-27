@@ -6,7 +6,7 @@
 
 //! Step 1: configuration, the root, `brama init`, exit codes, B009 and B012.
 
-use brama_testkit::TestRepo;
+use brama_testkit::{TestRepo, gate};
 
 const BRAMA: &str = env!("CARGO_BIN_EXE_brama");
 
@@ -145,7 +145,8 @@ fn the_gate_needs_its_folder_at_the_root_of_a_git_repository() {
     let out = repo.brama(&["check"]);
     assert_eq!(out.code, 2);
     assert!(
-        out.text.contains("B009 there is no `.brama` folder"),
+        out.text
+            .contains("B009 there is no `.brama` folder at the root"),
         "{}",
         out.text
     );
@@ -183,4 +184,41 @@ fn unknown_arguments_are_refused() {
         assert!(out.errors.contains("usage:"), "{}", out.errors);
     }
     assert_eq!(repo.brama(&["--help"]).code, 0);
+}
+
+/// A repository inside another one does not use the gate around it.
+#[test]
+fn scenario_54_a_nested_repository_without_a_gate() {
+    let repo = gate::green(BRAMA);
+    // A check of the outer repository would leave a trace.
+    repo.change(
+        ".brama/brama.toml",
+        "'--suppressed', 'hide', 'py'",
+        "'--wait-for', 'go', '--suppressed', 'hide', 'py'",
+    );
+    repo.write("go", "");
+    repo.write("py/app.txt", "nothing to allow\n");
+    repo.write("inner/deep/a.txt", "");
+    repo.git(&["init", "-q", "inner"]);
+    let table = repo.read(".brama/exceptions.toml");
+    for folder in ["inner", "inner/deep"] {
+        for args in [
+            &["check"][..],
+            &["accept"],
+            &["accept", "--raise"],
+            &["status"],
+            &["diff", "--against", "HEAD"],
+        ] {
+            repo.brama_in(folder, args).has(2, &["B009 "]);
+        }
+        repo.brama_in(folder, &["check"]).has(
+            2,
+            &["B009 there is no `.brama` folder at the root of this git repository"],
+        );
+    }
+    assert!(!repo.root.join("go.started").exists());
+    assert_eq!(repo.read(".brama/exceptions.toml"), table);
+    // An ordinary folder still belongs to the outer repository.
+    repo.brama_in("py", &["check"]).has(0, &["B101"]);
+    assert!(repo.root.join("go.started").exists());
 }

@@ -35,6 +35,7 @@ version = 1
 # [check.tests]
 # run = ["cargo", "test", "-q"]
 # format = "exit"
+# watch = ["Cargo.toml"]
 "#;
 
 /// Creates `.brama` at the root of the git repository that holds `start`. Returns the

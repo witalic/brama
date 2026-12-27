@@ -97,7 +97,7 @@ fn scenario_08_an_example_that_does_not_fire() {
         1,
         &[
             "B004 .brama/corpus/py/print_in_core.txt  T201  the expected rule did not fire on this example",
-            "correct the example, or turn the rule on in the settings of the tool",
+            "correct the example, turn the rule on in the settings of the tool, or give the example a `place`",
             "1 problem in 1 check",
         ],
     );
@@ -591,4 +591,28 @@ fn scenario_50_settings_that_are_no_longer_on_the_disk() {
     repo.git(&["add", "-u"]);
     run(&repo).has(1, &[expected]);
     assert!(!ran.exists());
+}
+
+#[test]
+fn scenario_60_an_example_where_the_command_does_not_look() {
+    let repo = lint(
+        &[],
+        "rules = ['R']",
+        "[[example]]\nfile = 'bad.txt'\nexpect = ['R']\n",
+        &[("bad.txt", "@bad(R)\n")],
+    );
+    // The command reads `src`, so the tree needs one.
+    repo.write("src/kept.txt", "").commit();
+    repo.change(
+        CONFIG,
+        "rules = ['R']",
+        "rules = ['R']\ncorpus_context = ['src/kept.txt']",
+    );
+    run(&repo).has(
+        1,
+        &[
+            "B004 .brama/corpus/lint/bad.txt  R",
+            "or give the example a `place` where the command of the check reads it",
+        ],
+    );
 }

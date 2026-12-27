@@ -75,7 +75,7 @@ pub fn diff(start: &Path, against: &str) -> Result<Diff, NoVerdict> {
     let patterns: Vec<&Pattern> = [&old, &new]
         .into_iter()
         .flat_map(|state| state.config.checks.values())
-        .flat_map(|check| &check.corpus_context)
+        .flat_map(|check| check.watched())
         .collect();
     let mut wanted = example_files(&old);
     wanted.extend(example_files(&new));
