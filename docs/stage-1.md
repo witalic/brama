@@ -1,6 +1,6 @@
 # Brama — first stage: behaviour
 
-**Status:** draft 0.6, proposal. This is the minimal description from which the coding agent writes a prototype
+**Status:** draft 0.7, proposal. This is the minimal description from which the coding agent writes a prototype
 and the reviewer checks it (D21 of the foundation). After the test on a real repository the document is refined.
 Version 0.3 brings in the answers to the five defects from `issues-and-proposals.uk.md` (2026-12-15):
 sections 4–8, the new section 10 and scenarios 19–27. Version 0.4 brings in the corrections from the review
@@ -12,7 +12,9 @@ findings of two code reviews. The main points are what counts as a check failure
 the report file, and scenarios 42–47. Version 0.6 brings in the findings of two reviews of steps 3–4
 (2026-12-16): the corpus ignores suppressions, `brama accept` does not run checks of the `exit` format, the
 corpus context is compared with what was actually copied, the table can always be read after `brama accept`;
-scenarios 48–53.
+scenarios 48–53. Version 0.7 brings in the findings of two reviews of steps 5–6 (2026-12-27): the `watch`
+field, the repository root taken from the place of the run, code B013, a more truthful `brama status`;
+scenarios 54–62.
 
 This is the English translation of `stage-1.uk.md`, which is the working original, section for section.
 
@@ -51,8 +53,10 @@ number of files matching `markers_in`: the gate has to read those files.
 
 ## 2. Files
 
-Everything lives in the `.brama` directory at the root of the repository. The gate finds the root by walking up
-from the current directory to the first one that has `.brama`. The repository must be a git repository.
+Everything lives in the `.brama` directory at the root of the git repository. The gate takes the root from the
+place of the run: it is the root of the git repository in which it was started. If that repository has no
+`.brama`, the gate stops before any check is run (B009). A nested repository does not use the gate of an
+outer one.
 
 | Path | What it is | Who writes it |
 |---|---|---|
@@ -84,7 +88,7 @@ failure_rules = ["invalid-syntax"]
 corpus_context = ["ruff.toml"]
 
 [check.eslint]
-run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "src"]
+run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "."]
 format = "sarif"
 rules = ["no-console"]
 suppressed = "reported"
@@ -105,6 +109,7 @@ corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", 
 [check.tests]
 run = ["cargo", "test", "-q"]
 format = "exit"
+watch = ["Cargo.toml"]
 ```
 
 Fields of a check:
@@ -128,11 +133,12 @@ Fields of a check:
 | `corpus_link` | For `sparse`: directories that are not copied but attached by a link, for example installed dependencies | no |
 | `corpus_isolated` | `true`: a separate run for each example, for rules that compare files with one another. Default `false` | no |
 | `corpus_run` | The command for the corpus, if it differs from `run`. The substitution `{repo}` gives the path to the real repository root. With the `rerun` way it must itself switch suppressions off (section 6) | no |
+| `watch` | Patterns of files whose change `brama diff` shows to the owner: the tool's settings, the configuration of tests. It works for any format. It does not affect the run of the checks or of the corpus; a pattern that matches no file is not an error | no |
 
 A check with `format = "exit"` declares no rules. Its only rule is named after the check itself and belongs
 to the unproven ones. Its failure always gives a red verdict, and there is no exception for it (section 4).
 
-File patterns (`markers_in`, `corpus_context`) and marker expressions work the same on all platforms:
+File patterns (`markers_in`, `corpus_context`, `watch`) and marker expressions work the same on all platforms:
 
 - a pattern is a path from the repository root with `/` as the separator; letter case matters on Windows too;
 - `*` and `?` do not cross a directory boundary; a segment that is `**` alone means zero or more directories; a
@@ -361,6 +367,11 @@ nothing:
 An error in `examples.toml` itself — an unknown field, two examples with one file, `pair` on a bad example —
 is an error in a file of the gate: B009 before the first run. A missing example file is B008.
 
+An example has to lie where the check's command reads it. The default place is the directory
+`.brama-corpus/<check>/` at the root of the temporary tree. A command that checks only a part of the
+repository does not look there, and all examples give B004. Then the examples get a `place` in that part, or
+`corpus_run` is declared.
+
 For compiled languages an example has to land where the build sees it. The build does not see the default
 place, and the rule stays silent there. For Rust two ways were checked: `place = "src/bin/<name>.rs"`, several
 examples in one run, and `place = "src/lib.rs"` together with `corpus_isolated`. The result of the corpus
@@ -407,8 +418,14 @@ excesses remain without `--raise`. The command shows separately the reductions i
 unresolved.
 
 The table can always be read after `brama accept`: before it is written, the new table passes the same
-checks as on reading. An update by two processes of the gate is not lost: either the table has both results,
-or one process refuses with code 1 and the advice to repeat.
+checks as on reading.
+
+An update by two processes of the gate is not lost. For the time of writing the command creates the lock
+file `.brama/exceptions.toml.lock` and reads the table again. Changes to the entries of other checks are
+kept. If the entries of the same check, or `brama.toml` itself, changed while it was working, the command
+writes nothing and refuses (B013, exit code 1) with the advice to run again. If it could not get the lock,
+that is B013 as well, but the advice is different: see whether another process is running, and remove the
+lock file if not.
 
 `brama accept --raise` prints every increase on a line of its own. The gate does not ask for confirmation: in
 the first stage the decision is the change to the table file itself, which is visible in the difference and in
@@ -451,6 +468,7 @@ The closed list of codes:
 | B010 | A clean example is not proven: no pair, the pair did not fire, or it has a finding of level `error` | red |
 | B011 | The second run without suppressions gave fewer findings than the first | red |
 | B012 | The run is impossible: a check's command or the `git` program is missing, or this is not a git repository | no verdict, exit code 2 |
+| B013 | The table was not updated: another process changed it or the configuration in the meantime, or the lock could not be taken | `brama accept` refuses, exit code 1 |
 | B101 | The table allows more than there actually is, or has an entry for a check that is not in the configuration; the message says by how much the table can be lowered | message; red with `--strict` |
 | B102 | Findings in the `.brama` directory were dropped | message only |
 
@@ -494,8 +512,16 @@ gate counts twice and does not guess why they coincide.
 The mark `proven` means that the example fired in this run. If the corpus was not run, a rule with an example
 is shown as `has example, not run`.
 
-`brama status --repeat` runs every check twice and reports if the findings differed. That is an observation,
-not proof of determinism.
+About the corpus the report says separately whether the context was assembled and whether the corpus was
+actually run: a corpus that was not assembled is not shown as run. For every check the report names the
+files that `brama diff` watches (`watch` and `corpus_context`), and warns plainly if there are none.
+
+`brama status --repeat` runs every check twice and reports if the findings differed: it names the lines and
+whether a finding is open or suppressed. The corpus is not run a second time. That is an observation, not
+proof of determinism.
+
+Exit code of `brama status`: 0 when there is a report, even if the verdict would be red; 2 when there is
+no report.
 
 ## 10. Comparing states
 
@@ -506,7 +532,7 @@ fallback way. The root for this command is the root of the git repository, so it
 working tree no longer has a `.brama` directory.
 
 The command runs nothing and reads no reports: it compares the configuration, the example descriptions, the
-corpus files, the exceptions table and the context files declared in `corpus_context`. So it takes seconds.
+corpus files, the exceptions table and the files named in `watch` and `corpus_context`. So it takes seconds.
 
 The command answers one question: what in this change the owner has to see. The list is made by the gate, not
 by the agent, so it does not depend on what the agent wrote about its own change (G15 of the foundation). In
@@ -554,7 +580,9 @@ The closed list of kinds of change:
 | `suppressed-weaker` | The way of counting suppressed findings became weaker | weakening |
 | `suppressed-stronger` | The way of counting suppressed findings became stronger | strengthening |
 | `field-changed` | Any other field of a check changed: commands, the converter, markers, corpus settings | unclear |
-| `context-changed` | A context file changed: one matching the check's `corpus_context` in the base state or in the current one | unclear |
+| `context-changed` | A watched file changed: one matching the check's `watch` or `corpus_context` in the base state or in the current one. A new file that git does not track yet counts too | unclear |
+| `watch-narrowed` | A pattern was removed from `watch` | weakening |
+| `watch-widened` | A pattern was added to `watch` | strengthening |
 
 The ways of counting suppressed findings by strength: `reported` and `rerun` count the findings themselves and
 are taken as equal; `markers` is weaker; `none` is the weakest. A change between `reported` and `rerun` is a
@@ -563,6 +591,15 @@ are taken as equal; `markers` is weaker; `none` is the weakest. A change between
 A change to `expect` has no direction, because the corpus requires an exact match: going from `[]` to `[A]`
 means that a rule that had to stay silent on this file must now fire on it. If in one entry of the table
 `open` fell and `suppressed` grew by as much, both changes are visible.
+
+A new check is shown together with its rules, examples and table entries, each as its own kind. For a check
+that the new state does not have, its rules and examples are shown, but not the table entries that
+disappeared: losing the table is not a strengthening. The same holds when the whole `.brama` directory was
+deleted.
+
+File contents are compared by git ids: a file that differs only in line endings because of git settings did
+not change. A reordering in the lists of rules, patterns and expressions is not a change; in commands the
+order matters.
 
 A renamed check looks like one removed and one added. A renamed file in the exceptions table looks like an
 entry that disappeared and a new one (QE5). If the base state had no `.brama` directory, everything is shown
@@ -577,6 +614,11 @@ impossible (no such commit, not a git repository, a file of the gate in one of t
 This is not a verdict. Code 1 is a request for the owner's review, not a ban on merging: in the first stage
 the gate has no record of approval, so an approved increase of a limit gives 1 as well. Whether to show the
 output in CI is the project's decision (QE7).
+
+When the comparison did not take place, the first line starts with `brama diff: NOT COMPARED`. If neither of
+the two states has a `.brama` directory, that is B009 and code 2. In CI the repository must be fetched with
+its full history: without it there is no common ancestor, and a comparison with the tip of the named branch
+shows other people's later changes as if they were made in reverse.
 
 ## 11. The test on the test repository
 
@@ -645,6 +687,15 @@ Scenarios. Each starts from a clean green state.
 | 51 | A suppression marker names a rule from `failure_rules`; run `brama accept --raise`, then `brama check` | `accept` creates no entry, exit code 1. `check` gives a red verdict with B002, not B009 |
 | 52 | Run two `brama accept --only` for different checks at the same time | Either both reductions are in the table, or one process refused with code 1 |
 | 53 | Run `brama accept` when there is a slow check of the `exit` format | The check is not run; its state does not affect the exit code |
+| 54 | Run `brama check` and `brama accept` from a nested git repository that has no `.brama` of its own | Exit code 2, B009. No check of the outer repository was run, and its table is unchanged to the byte |
+| 55 | During a full `brama accept`, add a new check to the configuration and run `brama accept --only … --raise` for it | The first process refuses with B013 and writes nothing; the exception of the new check is in place |
+| 56 | `corpus_context` names a file that does not exist. Run `brama status` | The report says that the context was not assembled and the corpus was not run |
+| 57 | A test check has `watch` with the file of the tests' settings. Change that file | `brama check` is green; `brama diff` shows `context-changed`, exit code 1 |
+| 58 | Remove a pattern from `watch`; separately, add one | `watch-narrowed` among the weakenings; `watch-widened` among the strengthenings |
+| 59 | `watch` has a pattern that matches no file. Then create such a file | At first no errors and no lines; then `context-changed` for the new file |
+| 60 | The check's command reads only the `src` directory, and an example lies in the default place | Red, B004; the advice names `place` |
+| 61 | Remove a check together with its table entries. Run `brama diff` | `check-removed`, its rules and examples among the weakenings; no `limit-lowered` lines |
+| 62 | A check with `corpus = "full"` and a settings file in `watch`. Switch off an undeclared rule in the settings | `brama check` is green; `brama diff` shows `context-changed`, exit code 1 |
 
 The gate checks itself as well: its repository has a `.brama` with the checks `clippy` and `cargo test`.
 
@@ -679,7 +730,7 @@ foundation).
 All decisions below were agreed by the owner; the date is in each row. E4 was rewritten at the owner's
 request: the first version copied the whole repository. E13–E17 are the answers to the five defects from
 `issues-and-proposals.uk.md`. E18–E27 are refinements after the review `reviews/stage-1-0.3.uk.md`. E28–E35
-are what the prototype of steps 1–2 showed, and E36–E39, of steps 3–4.
+are what the prototype of steps 1–2 showed, E36–E39, of steps 3–4, and E40–E43, of steps 5–6.
 
 | # | Decision | Why | State |
 |---|---|---|---|
@@ -722,6 +773,10 @@ are what the prototype of steps 1–2 showed, and E36–E39, of steps 3–4.
 | E37 | `brama accept` does not run checks of the `exit` format | There are no entries for them, and running the tests to lower a number in the table goes against G14 of the foundation | 2026-12-16 |
 | E38 | The corpus context is compared with what was actually copied. An error in `examples.toml` is B009. For Rust an example is put where the build sees it (closes QE1) | A file in the git index that is not on disk gave a green verdict with the tool's default settings | 2026-12-16 |
 | E39 | The table can always be read after `brama accept`; a suppression of a failure rule cannot be allowed; an update by two processes is not lost | `accept --raise` wrote an exception after which the gate gave no verdict; two simultaneous runs overwrote each other's changes | 2026-12-16 |
+| E40 | An optional `watch` field for any check: files whose change `brama diff` shows to the owner. It works together with `corpus_context`; a pattern without files is not an error; removing a pattern is a weakening; `brama status` warns if a check has no such files | The gate did not watch the settings of tests and of checks with a full copy of the project: a rule switched off in the settings gave a green verdict and an empty `brama diff` | 2026-12-27 |
+| E41 | The repository root is taken from the place of the run; a nested repository does not use the `.brama` of an outer one | Running `brama accept` from a nested repository changed the table of the outer one | 2026-12-27 |
+| E42 | A refusal of `brama accept` because of another process is code B013. A change of `brama.toml` in the meantime ends in a refusal too | B009 means an error in the gate's files and code 2; a full `accept` deleted the exception of a check added while it was working | 2026-12-27 |
+| E43 | `brama status` says only what happened: whether the context was assembled, whether the corpus was run, which lines differ in `--repeat`. `brama diff` does not show the vanished entries of a removed check as a strengthening. An example lies where the check's command reads it | A report that exists for the sake of G12 called the corpus run when it could not be assembled; a command for one directory did not see examples in the default place | 2026-12-27 |
 
 ## 13. Open questions
 

@@ -1,6 +1,8 @@
 # Brama — foundation
 
-**Status:** draft 0.17, proposal. Version 0.17 brings in decision D40 (2026-12-15): the MPL 2.0 licence.
+**Status:** draft 0.18, proposal. Version 0.17 brings in decision D40 (2026-12-15): the MPL 2.0 licence.
+Version 0.18 brings in the consequences of the incident of 2026-12-27 (`incidents/2026-12-27-git-loss.uk.md`):
+decision D41 on recoverability, a refinement of section 3, and open question Q17.
 Nothing in this document is decided until the owner says yes.
 Agreed items move to section 9 (Decisions); everything else stays a proposal or goes to section 10 (Open questions).
 Brama (Ukrainian «брама», a gate) is the working name of the project (Q1); "the gate" below means Brama.
@@ -111,6 +113,9 @@ protected. About the rest it says nothing.
 - **Not a security boundary.** It is a guard against drift and the "shortest path", not against an agent that
   sets out to defeat it (section 4).
 - **Not a command blocker.** Refusing `rm -rf` or `git push --force` is a different product, and several exist.
+  The gate checks the state of the repository, not the commands an agent runs. What protects against a
+  destructive command is isolation of the agent, a ban on deletion in its environment, and a copy of the
+  history outside the machine. The gate only warns when it sees no such copy (D41).
 - **Not an agent orchestrator, a reviewer or a planner.** It does not talk to a model.
 - **Not a service.** It is a local command and a CI step. It needs no account and no network.
 
@@ -331,6 +336,7 @@ Each is written so that it can be checked.
 | D38 | A clean example names its pair and is indirect evidence; a file the tool did not parse does not count as clean. Refines D34 (G2) | 2026-12-15 |
 | D39 | The comparison of states shows three classes of change: weakening, strengthening, unclear effect. A change to the expected rules of an existing example always needs the owner's eye. The result of a comparison is a request for review, not a ban on merging. Refines D35 (G15) | 2026-12-15 |
 | D40 | The licence is the Mozilla Public License 2.0 for the whole repository: code and documentation. Compatibility with the GPL stays: the notice of incompatibility is not added. The templates created by `brama init` and the configuration examples in the documentation are additionally available under CC0 1.0, that is, they may be copied into any project without conditions. Contributions are accepted under the same licence, without a separate agreement with their authors. Closes Q12 | 2026-12-15 |
+| D41 | Recoverability is a precondition of the gate: the history of the repository must exist somewhere besides the machine the agent works on. `brama init` and `brama status` warn when that is not visible: there is no remote repository, nothing was ever pushed to it, the current branch exists only locally, or there are unpushed commits. The gate judges from local information only, does not touch the network, and says plainly what it did not verify. This is a warning, not a verdict. Implementation comes after the prototype of the first stage; the exact list of states belongs to the stage description. The reason is the incident of 2026-12-27: D30 had been agreed, but the repository was not yet published | 2026-12-27 |
 
 ## 10. Open questions
 
@@ -343,6 +349,7 @@ Each is written so that it can be checked.
 | Q11 | Monorepos: one gate or one per package | |
 | Q13 | Which agents get hook adapters first | |
 | Q16 | Whether to release the first stage separately, before signing the state exists | The repository is already open (D30). Decide after the test on a real project |
+| Q17 | Integrity of the development environment: whether the gate can protect anything besides the state of the repository | A research direction after the incident of 2026-12-27. Entry condition: the gate takes on only what it can guarantee mechanically (G12); a list of dangerous commands gives no such guarantee. The first stage is not widened because of this |
 
 Q6 (workflow) and Q10 (first run) are closed by the trust model. Q15 (order of stages) is closed by decision
 D20. Q2, Q3, Q4 and Q14 are closed by decisions D22, D26, D27 and D28; Q5, by decision E5 of the first-stage
