@@ -127,12 +127,23 @@ impl Tree {
         Ok(copied)
     }
 
-    /// Writes an example. It never replaces a file that is already there.
+    /// Writes an example. It never replaces a file that is already there, and never goes
+    /// through a link: a copy of the whole project has the links that git tracks, and they
+    /// may lead out of the tree.
     ///
     /// # Errors
     ///
-    /// The place is taken, or cannot be written.
+    /// The place is taken, lies behind a link, or cannot be written.
     pub fn place(&self, place: &str, text: &[u8]) -> io::Result<()> {
+        for (end, _) in place.match_indices('/') {
+            let part = &place[..end];
+            let meta = self.root.join(part).symlink_metadata();
+            if meta.is_ok_and(|meta| meta.is_symlink()) {
+                return Err(io::Error::other(format!(
+                    "`{part}` is a link, and the gate does not write through links"
+                )));
+            }
+        }
         let path = self.root.join(place);
         make_parent(&path)?;
         OpenOptions::new()
@@ -325,6 +336,12 @@ mod tests {
         let folders = ["one".into(), "two".into(), "three".into(), "deps".into()];
         tree.link(&repo, &folders).unwrap();
         assert!(temporary().unwrap().contains(&root));
+        // Neither a new file nor a new folder gets through a link.
+        for place in ["one/new.txt", "one/new/new.txt"] {
+            let refused = tree.place(place, b"example").unwrap_err();
+            assert!(refused.to_string().contains("`one` is a link"), "{refused}");
+        }
+        assert_eq!(fs::read_dir(repo.join("one")).unwrap().count(), 1);
         // A junction of Windows has to be seen as a link.
         assert!(root.join("one").symlink_metadata().unwrap().is_symlink());
         // One link is gone already, and the tool has put a folder in place of another.

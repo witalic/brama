@@ -92,19 +92,29 @@ pub fn accept(
             return Ok(Some(refuse(TABLE, &reason, AGAIN)));
         }
         let mut new = now.clone();
+        let mut made = Vec::new();
+        let mut beyond = Vec::new();
         for (job, counts) in &settled {
             let failures = &job.check.failure_rules;
-            changes.extend(new.settle(job.name, counts, failures, raise));
-            unresolved.extend(compare(counts, &new, failures));
+            made.extend(new.settle(job.name, counts, failures, raise));
+            beyond.extend(compare(counts, &new, failures));
         }
         if only.is_none() {
-            changes.extend(new.remove_strangers(config));
+            made.extend(new.remove_strangers(config));
         }
         if new.limits != now.limits {
             let text = new.checked_text(config).map_err(|e| file_error(TABLE, e))?;
-            lock.replace(&text).map_err(not_written)?;
+            if !lock.replace(&text).map_err(not_written)? {
+                return Ok(Some(refuse(
+                    TABLE,
+                    "somebody removed the lock of the table while this process held it, nothing was written",
+                    AGAIN,
+                )));
+            }
             written = true;
         }
+        changes = made;
+        unresolved.extend(beyond);
         Ok(None)
     };
     if let Some(conflict) = update()? {

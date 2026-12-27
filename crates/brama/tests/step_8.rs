@@ -579,6 +579,31 @@ fn scenario_74_an_interrupted_corpus() {
         .lacks("temporary folders");
 }
 
+/// PD-7 of the review. In a copy of the whole project a link that git tracks is a link, and
+/// an example went through it out of the tree. On Windows the copy has no such links.
+#[cfg(unix)]
+#[test]
+fn an_example_does_not_go_through_a_tracked_link() {
+    let repo = lint(&["src"], "format = 'sarif'\nrules = ['R']\ncorpus = 'full'");
+    repo.write("../outside/mine.txt", "my work\n");
+    let outside = repo.root.parent().unwrap().join("outside");
+    link_folder(&outside, &repo.root.join("out")).unwrap();
+    repo.commit();
+    repo.brama(&["check"]).has(0, &["GREEN"]);
+    for place in ["out/new.txt", "out/new/new.txt", "out/mine.txt"] {
+        repo.write(
+            ".brama/corpus/lint/examples.toml",
+            &format!("[[example]]\nfile = 'bad.txt'\nplace = '{place}'\nexpect = ['R']\n"),
+        );
+        let reason = format!(
+            "B008 .brama/corpus/lint/bad.txt  {place}: the example cannot be put there: `out` is a link"
+        );
+        repo.brama(&["check"]).has(1, &[&reason]);
+        assert_eq!(snapshot(&outside).len(), 1, "{place}");
+        assert_eq!(repo.read("out/mine.txt"), "my work\n");
+    }
+}
+
 #[test]
 fn scenario_75_init_names_the_line_for_gitignore() {
     let repo = TestRepo::new(BRAMA);
