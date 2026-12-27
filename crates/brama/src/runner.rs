@@ -225,7 +225,7 @@ impl<'a> Job<'a> {
             Err(reason) => Err(Trouble::Unreadable(reason)),
             Ok(report) => match report.failure {
                 Some(failure) => Err(failed(Some(failure.reason), failure.details)),
-                None if report.findings.is_empty() && !done.exit.success() => {
+                None if !report.has_findings() && !done.exit.success() => {
                     Err(failed(None, Vec::new()))
                 }
                 None => Ok(report.findings),

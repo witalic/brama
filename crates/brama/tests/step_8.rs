@@ -379,7 +379,15 @@ fn scenario_68_a_rule_that_only_passed() {
     // Both with a level of its own and without one.
     for level_in in ["nowhere", "result"] {
         let repo = lint(
-            &["--kind", "pass", "--level-in", level_in, "src"],
+            &[
+                "--kind",
+                "pass",
+                "--level-in",
+                level_in,
+                "--exit-code",
+                "0",
+                "src",
+            ],
             "format = 'sarif'\nrules = ['R']",
         );
         repo.brama(&["check"]).has(
@@ -401,6 +409,43 @@ fn scenario_68_a_rule_that_only_passed() {
         "format = 'sarif'\nrules = ['R']",
     );
     repo.brama(&["check"]).has(0, &["GREEN"]);
+}
+
+/// The same results in the check itself. The tool failed, and none of them says why.
+#[test]
+fn a_failed_tool_that_names_only_passed_rules() {
+    let run = |mark: &str, args: &[&str]| {
+        let args = [args, &["src"]].concat();
+        let check = gate::check(BRAMA, "lint", &args, "format = 'sarif'");
+        let repo = gate::repo(BRAMA, &[check]);
+        repo.write("src/app.txt", mark);
+        repo
+    };
+    let passed = ["--kind", "pass", "--exit-code"];
+    // Without a level, with `none` as the format asks, and with a needless `note`.
+    for (mark, level_in) in [
+        ("@bad(R)", "nowhere"),
+        ("@bad(R,none)", "result"),
+        ("@bad(R,note)", "result"),
+    ] {
+        let args = [&passed[..], &["3", "--level-in", level_in]].concat();
+        let repo = run(mark, &args);
+        let table = "version = 1\n[[exception]]\ncheck = 'lint'\nrule = 'R'\nfile = 'src/app.txt'\nopen = 1\n";
+        repo.write(TABLE, table);
+        let failed = "B006 check failed without findings (exit code 3)";
+        repo.brama(&["check"]).has(1, &[failed]);
+        repo.brama(&["accept", "--raise"])
+            .has(1, &[failed, "exceptions.toml unchanged"]);
+        assert_eq!(repo.read(TABLE), table);
+        // The same report of a tool that did its work.
+        let args = [&passed[..], &["0", "--level-in", level_in]].concat();
+        run(mark, &args).brama(&["check"]).has(0, &["GREEN"]);
+    }
+    // A result with the level of a finding is counted, and so it explains the exit code.
+    run("@bad(R,warning)", &["--kind", "review"])
+        .brama(&["check"])
+        .has(1, &["B001 src/app.txt:1  R  open findings: 1, allowed: 0"])
+        .lacks("B006");
 }
 
 #[test]

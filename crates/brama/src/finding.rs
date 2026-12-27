@@ -35,6 +35,18 @@ pub struct Report {
     pub failure: Option<Failure>,
 }
 
+impl Report {
+    /// Whether the tool has found anything. A result of another kind, such as `pass`, is
+    /// not a finding unless the tool gives it the level of one: a tool that failed and only
+    /// named the rules that passed has not said why it failed.
+    #[must_use]
+    pub fn has_findings(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.violation || finding.level > Level::Note)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
     pub reason: String,
