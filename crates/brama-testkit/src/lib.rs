@@ -11,4 +11,4 @@ pub mod linter;
 mod repo;
 pub mod tools;
 
-pub use repo::{Output, TestRepo, fake_linter};
+pub use repo::{Output, Started, TestRepo, fake_linter};

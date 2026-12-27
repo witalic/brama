@@ -7,14 +7,15 @@
 //! `brama accept`: brings the exceptions table to the actual state (sections 5 and 7).
 
 use std::fmt::Write as _;
-use std::fs;
+use std::io;
 
 use serde::Serialize;
 
 use crate::check::{measure, prepare};
-use crate::config::Config;
+use crate::config::{Config, Format};
+use crate::lock::Lock;
 use crate::paths::Roots;
-use crate::repo::{Repo, TABLE};
+use crate::repo::{Repo, TABLE, file_error};
 use crate::report::{Code, FRAME, Message, NoVerdict, STAGE, in_order, to_json, write_by_check};
 use crate::table::{Change, Table, compare};
 
@@ -46,35 +47,60 @@ pub fn accept(
     only: Option<&str>,
     raise: bool,
 ) -> Result<Accepted, NoVerdict> {
-    let jobs = prepare(repo, config, only, false)?;
+    // A check with only an exit code has no entries, so its result changes nothing here.
+    let jobs = prepare(repo, config, only, |c| c.format != Format::Exit, false)?;
     let roots = Roots::new(&repo.root);
-    let mut new = table.clone();
-    let mut changes = Vec::new();
+    let mut settled = Vec::new();
     let mut unresolved = Vec::new();
     for job in &jobs {
         match measure(job, repo, &roots)?.counts {
-            Ok(counts) => {
-                changes.extend(new.settle(job.name, &counts, raise));
-                unresolved.extend(compare(&counts, &new));
-            }
+            Ok(counts) => settled.push((job, counts)),
             Err(problems) => unresolved.extend(problems),
         }
     }
-    if only.is_none() {
-        changes.extend(new.remove_strangers(config));
+
+    // The checks took their time, and the table may be another one now. Entries of other
+    // checks are somebody's result and stay. Entries of these checks mean that somebody
+    // else has settled them, and it is not known which result is newer.
+    let mut changes = Vec::new();
+    let mut written = false;
+    let mut update = || -> Result<Option<Message>, NoVerdict> {
+        let Some(lock) = Lock::take(&repo.root.join(TABLE)).map_err(not_written)? else {
+            return Ok(Some(try_again(
+                "another `brama accept` is writing the table",
+                &format!(
+                    "run `brama accept` again; if no other one is running, remove {TABLE}.lock"
+                ),
+            )));
+        };
+        let now = repo.table(config)?;
+        if let Some((job, _)) = settled.iter().find(|(job, _)| !now.agrees(table, job.name)) {
+            let reason = format!(
+                "the entries of `{}` changed while the checks were running, nothing was written",
+                job.name
+            );
+            return Ok(Some(try_again(&reason, "run `brama accept` again")));
+        }
+        let mut new = now.clone();
+        for (job, counts) in &settled {
+            let failures = &job.check.failure_rules;
+            changes.extend(new.settle(job.name, counts, failures, raise));
+            unresolved.extend(compare(counts, &new, failures));
+        }
+        if only.is_none() {
+            changes.extend(new.remove_strangers(config));
+        }
+        if new.limits != now.limits {
+            let text = new.checked_text(config).map_err(|e| file_error(TABLE, e))?;
+            lock.replace(&text).map_err(not_written)?;
+            written = true;
+        }
+        Ok(None)
+    };
+    if let Some(conflict) = update()? {
+        unresolved.push(conflict);
     }
 
-    let written = new.limits != table.limits;
-    if written {
-        fs::write(repo.root.join(TABLE), new.text()).map_err(|e| {
-            Message::new(
-                Code::B009,
-                format!("the table cannot be written: {e}"),
-                "make the file writable and run the command again",
-            )
-            .place(Some(TABLE), None)
-        })?;
-    }
     changes.sort();
     in_order(&mut unresolved);
     let (raised, lowered) = changes
@@ -88,6 +114,21 @@ pub fn accept(
         raised,
         unresolved,
     })
+}
+
+fn not_written(error: io::Error) -> NoVerdict {
+    Message::new(
+        Code::B009,
+        format!("the table cannot be written: {error}"),
+        "make the folder writable and run the command again",
+    )
+    .place(Some(TABLE), None)
+    .into()
+}
+
+/// The command refuses, and the table stays as the other process left it.
+fn try_again(reason: &str, advice: &str) -> Message {
+    Message::new(Code::B009, reason, advice).place(Some(TABLE), None)
 }
 
 impl Accepted {

@@ -13,9 +13,11 @@ use std::time::Instant;
 
 use crate::accept::accept;
 use crate::check::{self, Scope};
+use crate::diff;
 use crate::init;
 use crate::repo::Repo;
 use crate::report::{NoVerdict, to_json};
+use crate::status::status;
 
 const USAGE: &str = "\
 usage:
@@ -41,6 +43,8 @@ pub(crate) struct Options {
     pub json: bool,
     pub scope: Scope,
     pub raise: bool,
+    pub repeat: bool,
+    pub against: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +54,8 @@ enum Command {
     Init,
     Check,
     Accept,
+    Status,
+    Diff,
 }
 
 /// Runs the program and returns its exit code.
@@ -77,6 +83,8 @@ pub fn run() -> u8 {
         Command::Init => run_init(&folder, &options),
         Command::Check => run_check(&folder, &options, started),
         Command::Accept => run_accept(&folder, &options),
+        Command::Status => run_status(&folder, &options),
+        Command::Diff => Ok(run_diff(&folder, &options)),
     };
     let (text, code) = result.unwrap_or_else(|stop| {
         let text = if options.json {
@@ -141,6 +149,43 @@ fn run_accept(folder: &Path, options: &Options) -> Result<(String, u8), NoVerdic
     Ok((text, if accepted.is_settled() { 0 } else { RED }))
 }
 
+/// The report is not a verdict: its exit code says only that there is a report.
+fn run_status(folder: &Path, options: &Options) -> Result<(String, u8), NoVerdict> {
+    let repo = Repo::find(folder)?;
+    let config = repo.config()?;
+    let table = repo.table(&config)?;
+    let status = status(&repo, &config, &table, &options.scope, options.repeat)?;
+    let text = if options.json {
+        status.json()
+    } else {
+        status.text()
+    };
+    Ok((text, 0))
+}
+
+/// Exit code 1 asks the owner for a review. It is not a ban.
+fn run_diff(folder: &Path, options: &Options) -> (String, u8) {
+    let against = options.against.as_deref().unwrap_or_default();
+    match diff::diff(folder, against) {
+        Ok(diff) => {
+            let text = if options.json {
+                diff.json()
+            } else {
+                diff.text()
+            };
+            (text, u8::from(diff.needs_review()))
+        }
+        Err(reason) => {
+            let text = if options.json {
+                diff::not_compared_json(&reason, against)
+            } else {
+                diff::not_compared_text(&reason)
+            };
+            (text, NO_VERDICT)
+        }
+    }
+}
+
 fn parse(args: &[String]) -> Result<(Command, Options), String> {
     let mut args = args.iter().map(String::as_str);
     let name = args.next().ok_or("no command given")?;
@@ -150,12 +195,11 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
         "init" => Command::Init,
         "check" => Command::Check,
         "accept" => Command::Accept,
-        "status" | "diff" => {
-            return Err(format!("`brama {name}` is not implemented in this build"));
-        }
+        "status" => Command::Status,
+        "diff" => Command::Diff,
         _ => return Err(format!("unknown command `{name}`")),
     };
-    let runs = matches!(command, Command::Check | Command::Accept);
+    let runs = matches!(command, Command::Check | Command::Accept | Command::Status);
     let mut options = Options::default();
     while let Some(arg) = args.next() {
         match arg {
@@ -164,6 +208,10 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
             "--skip-corpus" if runs => options.scope.skip_corpus = true,
             "--strict" if command == Command::Check => options.scope.strict = true,
             "--raise" if command == Command::Accept => options.raise = true,
+            "--repeat" if command == Command::Status => options.repeat = true,
+            "--against" if command == Command::Diff && options.against.is_none() => {
+                options.against = Some(args.next().ok_or("`--against` needs a commit")?.into());
+            }
             "--only" if runs && options.scope.only.is_none() => {
                 options.scope.only = Some(
                     args.next()
@@ -174,6 +222,9 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
             "--only" if runs => return Err("`--only` is given twice".into()),
             _ => return Err(format!("`brama {name}` does not take `{arg}`")),
         }
+    }
+    if command == Command::Diff && options.against.is_none() {
+        return Err("`brama diff` needs `--against <commit>`".into());
     }
     Ok((command, options))
 }
@@ -208,6 +259,8 @@ mod tests {
                     strict: true,
                 },
                 raise: false,
+                repeat: false,
+                against: None,
             }
         );
     }
@@ -222,7 +275,12 @@ mod tests {
             &["check", "--only", "a", "--only", "b"],
             &["init", "--only", "a"],
             &["check", "--raise"],
+            &["check", "--repeat"],
             &["accept", "--strict"],
+            &["diff"],
+            &["diff", "--against"],
+            &["diff", "--against", "a", "--against", "b"],
+            &["diff", "--against", "a", "--only", "b"],
             &["init", "extra"],
         ] {
             assert!(parsed(args).is_err(), "{args:?}");

@@ -132,7 +132,7 @@ fn scenario_09_a_rule_turned_off_in_the_settings() {
     // The settings have to be a file that git tracks.
     run(&repo).has(
         1,
-        &["B008 lint.conf  `corpus_context`: git tracks no file that matches; the corpus did not run"],
+        &["B008 lint.conf  `corpus_context`: no file that git tracks and that is on the disk matches; the corpus did not run"],
     );
     repo.commit();
     run(&repo).has(0, &["GREEN"]);
@@ -211,17 +211,23 @@ fn scenario_18_a_linked_folder() {
 
 #[test]
 fn scenario_18_no_folder_to_link() {
-    // Only a run of the corpus leaves the trace.
+    // Only a run of the corpus leaves the trace. No link is made here, so the test works
+    // on every system.
     let repo = linked("src/long.txt");
     let trace = repo.root.join("trace.txt");
     let corpus_run = gate::command(BRAMA, &["--output", "{repo}/trace.txt", "src"]);
     let config = repo.read(CONFIG);
-    repo.write(CONFIG, &format!("{config}corpus_run = {corpus_run}\n"));
-    if !link_is_refused("scenario_18_no_folder_to_link", &run_with_temp(&repo)) {
-        assert!(trace.exists());
-        fs::remove_file(&trace).unwrap();
-    }
+    let without_link = config.replace("corpus_link = ['deps']\n", "");
+    assert_ne!(without_link, config);
+    repo.write(
+        CONFIG,
+        &format!("{without_link}corpus_run = {corpus_run}\n"),
+    );
+    run_with_temp(&repo);
+    assert!(trace.exists());
+    fs::remove_file(&trace).unwrap();
 
+    repo.write(CONFIG, &format!("{config}corpus_run = {corpus_run}\n"));
     fs::remove_dir_all(repo.root.join("deps")).unwrap();
     run_with_temp(&repo).has(
         1,
@@ -498,4 +504,91 @@ fn experiment_e8_a_clean_example_that_the_tool_does_not_read() {
     run(&example("", "place = 'src/clean.txt'\n")).has(0, &["GREEN"]);
     // In the place of its pair: it does.
     run(&example("corpus_isolated = true", "")).has(1, &["B005 .brama/corpus/lint/clean.txt:1  R"]);
+}
+
+#[test]
+fn scenario_48_a_suppression_in_a_clean_example() {
+    let repo = green();
+    repo.write(".brama/corpus/py/used_import.txt", "import @quiet(F401)\n");
+    run(&repo).has(
+        1,
+        &[
+            "B005 .brama/corpus/py/used_import.txt:1  F401",
+            "1 problem in 1 check",
+        ],
+    );
+    // The tool reports suppressed findings itself: the same.
+    let repo = green();
+    repo.write(".brama/corpus/js/clean.txt", "@quiet(no-console)\n");
+    let examples = repo.read(".brama/corpus/js/examples.toml");
+    repo.write(
+        ".brama/corpus/js/examples.toml",
+        &format!("{examples}\n[[example]]\nfile = \"clean.txt\"\nplace = \"web/clean.txt\"\npair = \"bad.txt\"\nexpect = []\n"),
+    );
+    run(&repo).has(1, &["B005 .brama/corpus/js/clean.txt:1  no-console"]);
+    // `corpus_run` has to turn suppressions off itself. Here it does not.
+    let repo = green();
+    repo.write(".brama/corpus/py/used_import.txt", "import @quiet(F401)\n");
+    let command = gate::command(BRAMA, &["--suppressed", "hide", "py"]);
+    repo.change(
+        CONFIG,
+        "failure_rules = [\"invalid-syntax\"]",
+        &format!("failure_rules = [\"invalid-syntax\"]\ncorpus_run = {command}"),
+    );
+    run(&repo).has(0, &["GREEN"]);
+}
+
+#[test]
+fn scenario_49_a_mark_of_suppression_in_an_example() {
+    let repo = green();
+    repo.write(
+        ".brama/corpus/rs/bad.txt",
+        "\n@quiet(len_zero) @bad(len_zero)\n",
+    );
+    run(&repo).has(
+        1,
+        &[
+            "B008 .brama/corpus/rs/bad.txt:2  the example has a mark of suppression, so it proves nothing",
+            "remove the mark from the example",
+            "1 problem in 1 check",
+        ],
+    );
+}
+
+#[test]
+fn scenario_50_settings_that_are_no_longer_on_the_disk() {
+    let repo = lint(
+        &["--config", "conf/lint.conf"],
+        "rules = ['R']\ncorpus_context = ['conf/*.conf']",
+        "[[example]]\nfile = 'bad.txt'\nplace = 'src/bad.txt'\nexpect = ['R']\n",
+        &[("bad.txt", "@bad(R)\n")],
+    );
+    let args = ["--config", "conf/lint.conf", "src"];
+    let command = gate::command(BRAMA, &args);
+    let traced = gate::command(BRAMA, &["--wait-for", "{repo}/trace", "src"]);
+    repo.write(
+        CONFIG,
+        &format!(
+            "version = 1\n[check.lint]\nrun = {command}\nformat = 'sarif'\nrules = ['R']\ncorpus_context = ['conf/*.conf']\ncorpus_run = {traced}\n"
+        ),
+    );
+    repo.write("trace", "");
+    repo.write("conf/lint.conf", "off R\n");
+    repo.write("conf/other.conf", "");
+    repo.commit();
+
+    // One of two files is enough for the pattern.
+    fs::remove_file(repo.root.join("conf/lint.conf")).unwrap();
+    run(&repo).has(0, &["GREEN"]);
+    let ran = repo.root.join("trace.started");
+    assert!(ran.exists());
+    fs::remove_file(&ran).unwrap();
+
+    // The index of git still has both, and the disk has none.
+    fs::remove_file(repo.root.join("conf/other.conf")).unwrap();
+    let expected = "B008 conf/*.conf  `corpus_context`: no file that git tracks and that is on the disk matches; the corpus did not run";
+    run(&repo).has(1, &[expected, "1 problem in 1 check"]);
+    repo.git(&["add", "-u"]);
+    run(&repo).has(1, &[expected]);
+    assert!(!ran.exists());
 }

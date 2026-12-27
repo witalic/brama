@@ -131,15 +131,58 @@ impl Table {
         Ok(())
     }
 
+    /// Whether both tables have the same entries for this check.
+    #[must_use]
+    pub fn agrees(&self, other: &Self, check: &str) -> bool {
+        let entries = |table: &Self| -> Vec<(Key, Limit)> {
+            table
+                .of(check)
+                .map(|key| (key.clone(), table.limit(key)))
+                .collect()
+        };
+        entries(self) == entries(other)
+    }
+
+    /// The text of the file, if it reads back as this very table. The gate never writes a
+    /// table that it would refuse the next time.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the table.
+    pub fn checked_text(&self, config: &Config) -> Result<String, TextError> {
+        let text = self.text();
+        let table = Self::parse(&text)?;
+        table.suits(config)?;
+        if table.limits == self.limits {
+            Ok(text)
+        } else {
+            Err(TextError {
+                line: None,
+                text: "the new table does not read back the same".into(),
+            })
+        }
+    }
+
     /// The entries of one check.
     fn of<'a>(&'a self, check: &'a str) -> impl Iterator<Item = &'a Key> {
         self.limits.keys().filter(move |key| key.check == check)
     }
 
     /// Brings the entries of one check to the actual numbers. Without `raise` a number only
-    /// goes down.
-    pub fn settle(&mut self, check: &str, counts: &Counts, raise: bool) -> Vec<Change> {
-        let keys: BTreeSet<Key> = self.of(check).chain(counts.keys()).cloned().collect();
+    /// goes down. A rule from `failures` never gets an entry.
+    pub fn settle(
+        &mut self,
+        check: &str,
+        counts: &Counts,
+        failures: &BTreeSet<String>,
+        raise: bool,
+    ) -> Vec<Change> {
+        let keys: BTreeSet<Key> = self
+            .of(check)
+            .chain(counts.keys())
+            .filter(|key| !failures.contains(&key.rule))
+            .cloned()
+            .collect();
         let mut changes = Vec::new();
         for key in keys {
             let old = self.limit(&key);
@@ -305,9 +348,9 @@ pub fn count(check: &str, findings: &[Finding]) -> Counts {
 }
 
 /// The rule of section 5: no more findings than the table allows, and nothing is allowed
-/// without an entry.
+/// without an entry. A suppressed rule from `failures` is never allowed.
 #[must_use]
-pub fn compare(counts: &Counts, table: &Table) -> Vec<Message> {
+pub fn compare(counts: &Counts, table: &Table, failures: &BTreeSet<String>) -> Vec<Message> {
     let mut problems = Vec::new();
     for (key, lines) in counts {
         let limit = table.limit(key);
@@ -325,13 +368,16 @@ pub fn compare(counts: &Counts, table: &Table) -> Vec<Message> {
             if actual <= allowed {
                 continue;
             }
+            let advice = if failures.contains(&key.rule) {
+                format!("{fix}: a rule from `failure_rules` has no exceptions")
+            } else {
+                format!("{fix}, or run `brama accept --raise` and have the owner review {TABLE}")
+            };
             problems.push(
                 Message::new(
                     code,
                     format!("{word} findings: {actual}, allowed: {allowed}"),
-                    format!(
-                        "{fix}, or run `brama accept --raise` and have the owner review {TABLE}"
-                    ),
+                    advice,
                 )
                 .check(&key.check)
                 .rule(&key.rule)
@@ -483,13 +529,16 @@ mod tests {
             finding("R", 4, false),
             finding("R", 8, true),
         ];
-        assert!(compare(&count("c", &findings), &table).is_empty());
+        assert!(compare(&count("c", &findings), &table, &BTreeSet::new()).is_empty());
         // Another check with the same rule and file has its own entry, and here it has none.
-        assert_eq!(compare(&count("d", &findings), &table).len(), 2);
+        assert_eq!(
+            compare(&count("d", &findings), &table, &BTreeSet::new()).len(),
+            2
+        );
 
         findings.push(finding("R", 9, false));
         findings.push(finding("R", 2, true));
-        let problems = compare(&count("c", &findings), &table);
+        let problems = compare(&count("c", &findings), &table, &BTreeSet::new());
         let short: Vec<_> = problems
             .iter()
             .map(|p| (p.code, p.line, p.actual, p.allowed, p.message.as_str()))
@@ -560,14 +609,14 @@ mod tests {
         );
         let mut lowered = start.clone();
         assert_eq!(
-            shown(&lowered.settle("c", &actual, false)),
+            shown(&lowered.settle("c", &actual, &BTreeSet::new(), false)),
             ["c  A a.py  open 3 -> 1", "c  B a.py  open 2 -> 0"]
         );
         assert_eq!(lowered, table(&[("c", "A", 1, 1), ("d", "A", 5, 5)]));
 
         let mut raised = start;
         assert_eq!(
-            shown(&raised.settle("c", &actual, true)),
+            shown(&raised.settle("c", &actual, &BTreeSet::new(), true)),
             [
                 "c  A a.py  open 3 -> 1",
                 "c  A a.py  suppressed 1 -> 2",
@@ -579,6 +628,30 @@ mod tests {
             raised,
             table(&[("c", "A", 1, 2), ("c", "C", 1, 0), ("d", "A", 5, 5)])
         );
+    }
+
+    #[test]
+    fn a_failure_rule_never_gets_an_entry() {
+        let config = Config::parse(
+            "version = 1\n[check.c]\nrun = ['x']\nformat = 'sarif'\nfailure_rules = ['A']\n",
+        )
+        .unwrap();
+        let failures = &config.checks["c"].failure_rules;
+        let actual = counts("c", &[("A", 7, true), ("B", 1, true)]);
+        let mut new = Table::default();
+        assert_eq!(
+            shown(&new.settle("c", &actual, failures, true)),
+            ["c  B a.py  suppressed 0 -> 1"]
+        );
+        let problems = compare(&actual, &new, failures);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].code, Code::B002);
+        assert_eq!(
+            problems[0].advice,
+            "remove the suppression: a rule from `failure_rules` has no exceptions"
+        );
+        assert!(new.checked_text(&config).is_ok());
+        assert!(table(&[("c", "A", 0, 1)]).checked_text(&config).is_err());
     }
 
     #[test]

@@ -175,15 +175,23 @@ fn scenario_14_a_number_raised_by_hand() {
 fn scenario_19_a_failure_is_never_accepted() {
     let repo = green();
     repo.write("tests/all.txt", "@bad(one)\n");
+    run(&repo, &["accept", "--raise"]).has(0, &["exceptions.toml unchanged"]);
+    assert_eq!(repo.read(TABLE), gate::TABLE);
+    run(&repo, &["check"]).has(1, &["RED", "B006"]);
+    // A failure of a check that does have entries.
+    repo.change(
+        CONFIG,
+        "'--suppressed', 'hide', 'py'",
+        "'--format', 'none', '--exit-code', '3', 'py'",
+    );
     run(&repo, &["accept", "--raise"]).has(
         1,
         &[
-            "  unresolved\n    tests\n      B006 check failed without findings (exit code 1)",
+            "  unresolved\n    py\n      B006 check failed without findings (exit code 3)",
             "exceptions.toml unchanged",
         ],
     );
     assert_eq!(repo.read(TABLE), gate::TABLE);
-    run(&repo, &["check"]).has(1, &["RED", "B006"]);
 }
 
 #[test]
@@ -492,4 +500,142 @@ fn accept_creates_a_table_only_when_there_is_something_to_record() {
     assert!(!repo.root.join(TABLE).exists());
     run(&repo, &["accept", "--raise"]).has(0, &["updated"]);
     run(&repo, &["check", "--strict"]).has(0, &["GREEN"]);
+}
+
+#[test]
+fn scenario_51_a_mark_that_names_a_failure_rule() {
+    let repo = green();
+    repo.change(
+        CONFIG,
+        "rules = ['len_zero']",
+        "rules = ['len_zero']\nfailure_rules = ['broken']",
+    );
+    repo.write("rs/new.txt", "\n@quiet(broken)\n@quiet(len_zero)\n");
+    let red = [
+        "B002 rs/new.txt:2  broken  suppressed findings: 1, allowed: 0",
+        "remove the suppression: a rule from `failure_rules` has no exceptions",
+    ];
+    run(&repo, &["check"]).has(1, &red);
+    // What can be recorded is recorded, and the rest keeps the command from success.
+    run(&repo, &["accept", "--raise"])
+        .has(
+            1,
+            &[
+                "rs  len_zero rs/new.txt  suppressed 0 -> 1",
+                "1 raised, 1 unresolved",
+            ],
+        )
+        .has(1, &red);
+    assert!(!repo.read(TABLE).contains("broken"));
+    run(&repo, &["check"])
+        .has(1, &["RED", "1 problem in 1 check"])
+        .has(1, &red);
+}
+
+/// `py` waits for a signal, so the other command comes in the middle of its run.
+fn slow_py() -> TestRepo {
+    let repo = green();
+    repo.change(
+        CONFIG,
+        "'--suppressed', 'hide', 'py'",
+        "'--wait-for', 'go', '--suppressed', 'hide', 'py'",
+    );
+    repo.change("py/app.txt", "@bad(T201)\n", "");
+    repo.change("web/main.txt", "@bad(no-console)\n", "");
+    repo
+}
+
+#[test]
+fn scenario_52_two_accepts_for_two_checks() {
+    let repo = slow_py();
+    let slow = repo.start(&["accept", "--only", "py"]);
+    repo.wait_for("go.started");
+    run(&repo, &["accept", "--only", "js"]).has(0, &["js  no-console web/main.txt  open 1 -> 0"]);
+    repo.write("go", "");
+    slow.finish()
+        .has(0, &["py  T201 py/app.txt  open 2 -> 1", "updated"]);
+    let expected = gate::TABLE
+        .replace("open = 1", "open = 0")
+        .replace("open = 2", "open = 1");
+    assert_eq!(repo.read(TABLE), expected);
+    run(&repo, &["check", "--strict"]).has(0, &["GREEN"]);
+}
+
+#[test]
+fn scenario_52_two_accepts_for_one_check() {
+    let repo = slow_py();
+    let slow = repo.start(&["accept", "--only", "py"]);
+    repo.wait_for("go.started");
+    // Somebody else has settled the same check meanwhile.
+    let other = gate::TABLE.replace("open = 2", "open = 0");
+    repo.write(TABLE, &other);
+    repo.write("go", "");
+    slow.finish().has(
+        1,
+        &[
+            "B009 .brama/exceptions.toml  the entries of `py` changed while the checks were running, nothing was written",
+            "run `brama accept` again",
+            "0 lowered, 0 raised, 1 unresolved; .brama/exceptions.toml unchanged",
+        ],
+    );
+    assert_eq!(repo.read(TABLE), other);
+}
+
+#[test]
+fn many_accepts_at_once_lose_nothing() {
+    let names: Vec<String> = (0..8).map(|n| format!("c{n}")).collect();
+    let checks: Vec<String> = names
+        .iter()
+        .map(|name| gate::check(BRAMA, name, &["src"], "format = \"sarif\""))
+        .collect();
+    let repo = gate::repo(BRAMA, &checks);
+    repo.write("src/a.txt", "@bad(R)\n");
+    let started: Vec<_> = names
+        .iter()
+        .map(|name| repo.start(&["accept", "--raise", "--only", name]))
+        .collect();
+    for one in started {
+        one.finish().has(0, &["1 raised", "updated"]);
+    }
+    run(&repo, &["check", "--strict"]).has(0, &["GREEN"]);
+    assert!(!repo.root.join(".brama/exceptions.toml.lock").exists());
+}
+
+#[test]
+fn a_lock_that_stays_is_named() {
+    let repo = green();
+    repo.change("py/app.txt", "@bad(T201)\n", "");
+    repo.write(".brama/exceptions.toml.lock", "");
+    run(&repo, &["accept"]).has(
+        1,
+        &[
+            "B009 .brama/exceptions.toml  another `brama accept` is writing the table",
+            "if no other one is running, remove .brama/exceptions.toml.lock",
+        ],
+    );
+    assert_eq!(repo.read(TABLE), gate::TABLE);
+}
+
+#[test]
+fn scenario_53_accept_does_not_run_checks_without_findings() {
+    let repo = green();
+    // The check would leave a trace, wait, and fail. Its command may even be missing.
+    for command in [
+        gate::command(BRAMA, &["--wait-for", "never", "--exit-code", "1", "tests"]),
+        "['no-such-program']".into(),
+    ] {
+        let config = repo.read(CONFIG);
+        let start = config.find("[check.tests]").unwrap();
+        repo.write(
+            CONFIG,
+            &format!(
+                "{}[check.tests]\nrun = {command}\nformat = 'exit'\n",
+                &config[..start]
+            ),
+        );
+        repo.change("py/app.txt", "start\n", "start\nagain\n");
+        run(&repo, &["accept"]).has(0, &["unchanged"]);
+        run(&repo, &["accept", "--only", "tests"]).has(0, &["unchanged"]);
+    }
+    assert!(!repo.root.join("never.started").exists());
 }

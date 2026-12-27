@@ -22,6 +22,7 @@ const ANY_RULE: &str = "*";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Mark {
+    /// From one.
     pub line: usize,
     /// The byte in the line where the mark starts.
     start: usize,

@@ -20,6 +20,8 @@ version = 1
 # A check is a command as a list of arguments. It runs from the repository root, without
 # a shell. Uncomment an example or write your own.
 #
+# Exclude `.brama` in the settings of each tool: the bad examples of the corpus live there.
+#
 # [check.ruff]
 # run = ["ruff", "check", "--output-format", "sarif", "."]
 # format = "sarif"

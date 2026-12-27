@@ -38,7 +38,8 @@ pub enum Which {
     Ordinary,
     /// The command `run_unsuppressed`.
     Unsuppressed,
-    /// The command `corpus_run`, or `run` without it.
+    /// The command `corpus_run`. Without it the command that does not heed suppressions, if
+    /// the check has one: a suppressed violation in an example proves nothing.
     Corpus,
 }
 
@@ -128,7 +129,7 @@ impl<'a> Job<'a> {
         match which {
             Which::Ordinary => None,
             Which::Unsuppressed => self.unsuppressed.as_ref(),
-            Which::Corpus => self.corpus.as_ref(),
+            Which::Corpus => self.corpus.as_ref().or(self.unsuppressed.as_ref()),
         }
         .unwrap_or(&self.run)
     }

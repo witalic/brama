@@ -10,10 +10,12 @@
 | 2 | `ca74f1f` | Запуск команд без оболонки, SARIF, власний формат, `exit`, перетворювачі, `builtin:cargo`, зведення шляхів, `fail_on`, B001, B002, B006, B007, B012, B102, текстовий вивід і `--json`, час, `--only`, `--skip-corpus`. Заголовки MPL 2.0 у всіх файлах Rust. Початок `testbed/`: ESLint |
 | до 0.5 | `453acda` | Сортування повідомлень один раз; порожній `runs` — B007; `kind` і бази шляхів у SARIF; `report` мусить ігноруватись git; тести ESLint не потребують посилання на теку. Сценарії 42, 43, 45, 47 |
 | 3 | `4f70513` | Облік `rerun` і `markers`, B011, B101 і `--strict`, `accept`, `--raise`, `--only`, `failure_rules`, записи таблиці, яких не може бути |
-| 4 | `Step 4: the corpus` | Опис прикладів, тимчасове дерево, оточення, під'єднані теки, пара, ізольований запуск, режим `full`, корпус для cargo; B003, B004, B005, B008, B010. Досліди В-Е1, В-Е6, В-Е8 |
+| 4 | `c09e329` | Опис прикладів, тимчасове дерево, оточення, під'єднані теки, пара, ізольований запуск, режим `full`, корпус для cargo; B003, B004, B005, B008, B010. Досліди В-Е1, В-Е6, В-Е8 |
+| до 0.6 | `e3cef41` | Корпус без придушень, `accept` без перевірок формату `exit`, звірка оточення з диском, перевірка таблиці перед записом, замок таблиці. Сценарії 48–53 |
+| 5 | `d22f075` | Звіт про рівень захисту, `--repeat`, `--json`. Перевірки звіту в сценаріях 6 і 39 |
+| 6 | `Step 6: brama diff` | Порівняння двох станів: 17 видів змін у трьох класах, база — спільний предок або сам коміт, `--json`, коди виходу 0, 1, 2 |
 
-**Зупинка після кроку 4**: чекає на двох рецензентів. Вердикт `brama check` тепер повний; неповним його роблять лише
-`--only` і `--skip-corpus`.
+**Зупинка після кроку 6** за дорученням власника. Усі п'ять команд працюють.
 
 Репозиторій git створено за дорученням власника: документи — перший коміт у `main`, далі гілка
 `prototype-1`. Віддаленого репозиторію не налаштовано.
@@ -44,12 +46,12 @@ Linux — Ubuntu 24.04 у WSL: Rust 1.100.1, clippy 0.1.100, Node.js 24.19.0, ru
 | 1 | `step_2::scenario_01_green`, `step_4::scenario_01_the_corpus_is_part_of_a_complete_verdict` (несправжній лінтер) |
 | 2, 3 | `step_3::scenario_02_…`, `scenario_03_…` |
 | 4, 5 | `step_3::scenario_04_…`, `scenario_05_…`; `real_tools::scenarios_04_and_05_with_ruff`, `…_with_eslint` |
-| 6 | `step_3::scenario_06_…`; `real_tools::scenario_06_with_clippy`. Попередження у `brama status` — крок 5 |
+| 6 | `step_3::scenario_06_…`; `real_tools::scenario_06_with_clippy`. Попередження у звіті — `step_5::scenario_06_…` |
 | 7, 8 | `step_4::scenario_07_…`, `scenario_08_…` |
-| 9 | `step_4::scenario_09_…`; `real_tools::scenarios_09_and_36_with_ruff` |
+| 9 | `step_4::scenario_09_…`; `real_tools::scenarios_09_36_and_48_with_ruff` |
 | 10 | `step_2::scenario_10_…`; `real_tools::cargo_findings_failed_builds_and_failed_tests` |
 | 11–13 | `step_3::scenario_11_…` – `scenario_13_…` |
-| 14 | `step_3::scenario_14_…`. Частина про `brama diff` — крок 6 |
+| 14 | `step_3::scenario_14_…`, `step_6::scenario_14_…` |
 | 16, 30 | `step_1::scenario_16_…`, `scenario_30_…` |
 | 18 | `step_4::scenario_18_…` (три тести); `real_tools::scenario_18_with_eslint`; відмова системи — `tree::tests::a_refused_link_names_the_path_and_the_reason` |
 | 19–22 | `step_3::scenario_19_…` – `scenario_22_…` |
@@ -58,18 +60,23 @@ Linux — Ubuntu 24.04 у WSL: Rust 1.100.1, clippy 0.1.100, Node.js 24.19.0, ru
 | 31, 43, 45 | `step_2::scenario_31_…`, `scenario_43_…`, `scenario_45_…` |
 | 32, 33 | `step_3::scenario_32_…`, `scenario_33_…` |
 | 36 | `step_4::scenario_36_…`; ruff, ESLint і cargo — у `real_tools` |
-| 37 | `step_3::scenario_37_…`. Частина про `brama diff` — крок 6 |
+| 37 | `step_3::scenario_37_…`, `step_6::scenario_37_…` |
 | 38, 47 | `real_tools::scenario_38_…`, `scenario_47_…` |
-| 39 | `step_3::scenario_39_…`. Частина про `brama status` — крок 5 |
+| 39 | `step_3::scenario_39_…`, `step_5::scenario_39_…` |
 | 40 | `step_3::scenario_40_…`, `markers::tests`, `glob::tests` |
 | 42 | `step_2::scenario_42_…` |
 | 44 | `step_3::scenario_44_…`; `real_tools::scenario_44_with_ruff` |
+| 48 | `step_4::scenario_48_…`; `real_tools::scenarios_09_36_and_48_with_ruff` |
+| 49, 50 | `step_4::scenario_49_…`, `scenario_50_…` |
+| 51–53 | `step_3::scenario_51_…`, `scenario_52_…` (два тести), `scenario_53_…` |
+| 25–27, 29, 34, 35, 41 | `step_6::scenario_25_…` – `scenario_41_…` |
 
-Ще не написано: 15, 17, 25–29, 34, 35, 41, 46 — кроки 6 і 7.
+Ще не написано: 15, 17, 28, 46 — крок 7.
 
 Пропущених тестів у цих прогонах немає. Тест без свого інструмента `cargo test` показує як `ok`, тому він друкує рядок
-`SKIPPED <тест>: <причина>`; рахувати треба за цими рядками. Посилання на теку потрібне лише тестам сценарію 18: якщо
-система його забороняє, вони перевіряють B008 і пропускаються з причиною. Решта тестів ESLint запускає його через
+`SKIPPED <тест>: <причина>`; рахувати треба за цими рядками. Посилання на теку потрібне лише двом тестам
+сценарію 18; якщо система його забороняє, вони пропускаються з причиною. Частина про відсутню теку посилання не
+створює і виконується всюди. Решта тестів ESLint запускає його через
 `npx --prefix`, без посилання й без копії залежностей.
 
 ## 4. Перевірки
@@ -144,6 +151,45 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 639, 554 мс. До виправлення рецензент намірив 31 с у release. Тест у звичайному прогоні допускає 5 с, бо збірка там
 без оптимізації.
 
+Кроки 5 і 6 разом з узгодженням із версією 0.6, Windows. Порядок: `cargo clippy`, модульні тести, `real_tools`,
+`step_1` – `step_6`, `brama-testkit`, `linter`. Разом 186:
+
+```
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s
+test result: ok. 62 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.15s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.62s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.12s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.74s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+Linux, разом 187: один модульний тест перевіряє символьні посилання й існує лише там.
+
+```
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.09s
+test result: ok. 63 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.27s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.68s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.06s
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+```
+
+Тести паралельного `brama accept` (сценарій 52, вісім процесів одночасно, зайнятий замок) додатково запущено 40
+разів поспіль на Windows: 40 успішних.
+
+`brama diff` на репозиторії з 50 000 відстежуваних файлів, release, Windows: 403, 314, 315 мс, коли оточенням
+оголошено один файл; 4,1 с, коли під `corpus_context` підпадають усі 50 000.
+
 ### 4.1 Файл, якого інструмент не розібрав
 
 Доручення власника до кроку 7. Зроблено раніше, бо від відповіді залежав читач SARIF. Версії — з розділу 2.
@@ -201,8 +247,10 @@ the client`. У середовищі другого рецензента заб�
 Узгодження з версією 0.5: змінено записи 22 і 26. Крок 3: записи 35–45, пропозиція щодо В-Е9. Крок 4: записи 46–59,
 пакет `junction`, дві пропозиції до розділу 6 специфікації.
 
+Узгодження з версією 0.6: записи 60–66. Крок 5: записи 67–76. Крок 6: записи 77–89 і два питання до власника (розділ 6
+нотаток).
+
 ## 6. Не зроблено і чому
 
-- Кроки 5–7: робота зупинена після кроку 4, як велить завдання.
-- CI: `.github/workflows/ci.yml` належить до кроку 7.
-- Сценарій 1 на всіх справжніх інструментах разом: шаблон `testbed/` збирається на кроці 7.
+- Крок 7: робота зупинена після кроку 6 за дорученням власника. Туди належать шаблон `testbed/` цілком, сценарії 15, 17,
+  28 і 46, власна тека `.brama` цього репозиторію, CI і рішення про залишки після аварійного завершення (В-Е11).

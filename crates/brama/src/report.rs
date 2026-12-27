@@ -176,7 +176,13 @@ impl From<Message> for NoVerdict {
 impl NoVerdict {
     #[must_use]
     pub fn text(&self) -> String {
-        let mut out = format!("brama: NO VERDICT — {FRAME}\n");
+        self.text_with(&format!("brama: NO VERDICT — {FRAME}"))
+    }
+
+    /// The same under another first line.
+    #[must_use]
+    pub fn text_with(&self, title: &str) -> String {
+        let mut out = format!("{title}\n");
         self.0.write(&mut out, "  ");
         out
     }

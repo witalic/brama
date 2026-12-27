@@ -21,6 +21,16 @@ pub struct Refused {
     pub reason: io::Error,
 }
 
+/// What to do with a symbolic link among the files of the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    /// Copy what it points to. In a tree of a few files its target would not be there, and
+    /// the tool would not find its settings.
+    Follow,
+    /// Copy the link itself. The whole project is there, its target too.
+    Keep,
+}
+
 /// A folder outside the repository. It goes away with the value.
 #[derive(Debug)]
 pub struct Tree {
@@ -55,8 +65,8 @@ impl Tree {
         &self.root
     }
 
-    /// Copies files of the repository. A file that git knows and that is already deleted
-    /// is not there to copy.
+    /// Copies files of the repository and returns those that are now in the tree. A file
+    /// that git knows and that is already deleted is not there to copy.
     ///
     /// # Errors
     ///
@@ -65,14 +75,22 @@ impl Tree {
         &self,
         repo: &Path,
         files: impl IntoIterator<Item = &'a String>,
-    ) -> Result<(), Refused> {
+        links: Links,
+    ) -> Result<Vec<&'a String>, Refused> {
+        let mut copied = Vec::new();
         for file in files {
-            copy_one(&repo.join(file), &self.root.join(file)).map_err(|reason| Refused {
-                path: file.clone(),
-                reason,
-            })?;
+            match copy_one(&repo.join(file), &self.root.join(file), links) {
+                Ok(true) => copied.push(file),
+                Ok(false) => {}
+                Err(reason) => {
+                    return Err(Refused {
+                        path: file.clone(),
+                        reason,
+                    });
+                }
+            }
         }
-        Ok(())
+        Ok(copied)
     }
 
     /// Writes an example. It never replaces a file that is already there.
@@ -154,21 +172,28 @@ fn make_parent(path: &Path) -> io::Result<()> {
     path.parent().map_or(Ok(()), fs::create_dir_all)
 }
 
-fn copy_one(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = match from.symlink_metadata() {
+/// Returns whether there was anything to copy.
+fn copy_one(from: &Path, to: &Path, links: Links) -> io::Result<bool> {
+    let meta = match links {
+        Links::Follow => from.metadata(),
+        Links::Keep => from.symlink_metadata(),
+    };
+    let meta = match meta {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     if meta.is_dir() {
         // Git lists a nested repository as one entry. Its files are not ours.
-        return Ok(());
+        return Ok(false);
     }
     make_parent(to)?;
     if meta.is_symlink() {
-        return copy_link(from, to);
+        copy_link(from, to)?;
+    } else {
+        fs::copy(from, to)?;
     }
-    fs::copy(from, to).map(drop)
+    Ok(true)
 }
 
 #[cfg(unix)]
@@ -221,8 +246,11 @@ mod tests {
     fn files_are_copied_and_examples_do_not_replace_them() {
         let repo = repo("copy");
         let tree = Tree::new().unwrap();
-        tree.copy(&repo, &["file.txt".into(), "deleted.txt".into()])
-            .unwrap();
+        for links in [Links::Follow, Links::Keep] {
+            let files = ["file.txt".into(), "deleted.txt".into(), "deps".into()];
+            let copied = tree.copy(&repo, &files, links).unwrap();
+            assert_eq!(copied, ["file.txt"]);
+        }
         assert_eq!(fs::read(tree.root().join("file.txt")).unwrap(), b"file");
         tree.place("a/b/example.txt", b"example").unwrap();
         for taken in ["file.txt", "a/b/example.txt", "a"] {
@@ -232,6 +260,24 @@ mod tests {
         let root = tree.root().to_owned();
         drop(tree);
         assert!(!root.exists());
+        fs::remove_dir_all(repo).unwrap();
+    }
+
+    /// A link to settings outside the context: the tool has to see the settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_among_the_settings_brings_its_text() {
+        let repo = repo("follow");
+        fs::create_dir(repo.join("conf")).unwrap();
+        std::os::unix::fs::symlink("../file.txt", repo.join("conf/settings")).unwrap();
+        std::os::unix::fs::symlink("nowhere", repo.join("conf/broken")).unwrap();
+        let files = ["conf/settings".into(), "conf/broken".into()];
+        let tree = Tree::new().unwrap();
+        let copied = tree.copy(&repo, &files, Links::Follow).unwrap();
+        assert_eq!(copied, ["conf/settings"]);
+        let text = fs::read(tree.root().join("conf/settings")).unwrap();
+        assert_eq!(text, b"file");
+        drop(tree);
         fs::remove_dir_all(repo).unwrap();
     }
 

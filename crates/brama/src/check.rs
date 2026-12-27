@@ -10,7 +10,8 @@
 use std::time::{Duration, Instant};
 
 use crate::config::{Check, Config, Suppressed};
-use crate::corpus::{self, Environment};
+use crate::corpus::{self, Environment, Proof};
+use crate::examples::Example;
 use crate::finding::Finding;
 use crate::markers;
 use crate::paths::Roots;
@@ -38,41 +39,40 @@ pub fn check(
     scope: &Scope,
     started: Instant,
 ) -> Result<Verdict, NoVerdict> {
-    let jobs = prepare(repo, config, scope.only.as_deref(), !scope.skip_corpus)?;
-    // What is wrong in the gate's own files comes out before anything runs.
-    let mut corpora = Vec::new();
-    for job in &jobs {
-        corpora.push(if scope.skip_corpus {
-            None
-        } else {
-            let examples = corpus::load(repo, job.name, job.check)?;
-            Some((examples, Environment::choose(repo, job.check)?))
-        });
-    }
-    let roots = Roots::new(&repo.root);
     let mut verdict = Verdict::default();
     verdict.incomplete = incomplete(scope);
     let mut spare = Vec::new();
-    for (job, corpus) in jobs.iter().zip(&corpora) {
-        let measured = measure(job, repo, &roots)?;
-        verdict.notes(measured.notes);
+    for surveyed in survey(repo, config, scope)? {
+        let Surveyed {
+            job,
+            measured,
+            corpus,
+            corpus_time,
+        } = surveyed;
+        if measured.dropped > 0 {
+            let dropped = Message::new(
+                Code::B102,
+                format!("findings under {FOLDER} dropped: {}", measured.dropped),
+                format!("exclude {FOLDER} in the settings of the tool"),
+            );
+            verdict.notes([dropped.check(job.name)]);
+        }
         match measured.counts {
             Ok(counts) => {
-                verdict.problems(compare(&counts, table));
+                verdict.problems(compare(&counts, table, &job.check.failure_rules));
                 spare.extend(slack(table, job.name, &counts));
             }
             Err(problems) => verdict.problems(problems),
         }
-        let corpus_started = Instant::now();
-        if let Some((examples, environment)) = corpus {
-            verdict.problems(corpus::run(repo, job, examples, environment)?);
+        if let Some((_, proof)) = corpus {
+            verdict.problems(proof.problems);
         }
         verdict.checks.push(CheckSummary {
             name: job.name.into(),
             findings: measured.open,
             run: measured.run,
             rerun: measured.rerun,
-            corpus: corpus_started.elapsed(),
+            corpus: corpus_time,
         });
     }
     if scope.only.is_none() {
@@ -88,7 +88,60 @@ pub fn check(
     Ok(verdict)
 }
 
-/// The checks of this run, with all their commands found.
+/// One check after its run on the repository and on its examples.
+#[derive(Debug)]
+pub struct Surveyed<'a> {
+    pub job: Job<'a>,
+    pub measured: Measured,
+    /// The examples and what they proved. `None` with `--skip-corpus`.
+    pub corpus: Option<(Vec<Example>, Proof)>,
+    pub corpus_time: Duration,
+}
+
+/// Runs the checks of this run one after another, each with its corpus.
+///
+/// # Errors
+///
+/// B009 and B012, before anything runs wherever it is possible.
+pub fn survey<'a>(
+    repo: &Repo,
+    config: &'a Config,
+    scope: &Scope,
+) -> Result<Vec<Surveyed<'a>>, NoVerdict> {
+    let with_corpus = !scope.skip_corpus;
+    let jobs = prepare(repo, config, scope.only.as_deref(), |_| true, with_corpus)?;
+    let mut corpora = Vec::new();
+    for job in &jobs {
+        corpora.push(if with_corpus {
+            let examples = corpus::load(repo, job.name, job.check)?;
+            Some((examples, Environment::choose(repo, job.check)?))
+        } else {
+            None
+        });
+    }
+    let roots = Roots::new(&repo.root);
+    let mut surveyed = Vec::new();
+    for (job, corpus) in jobs.into_iter().zip(corpora) {
+        let measured = measure(&job, repo, &roots)?;
+        let started = Instant::now();
+        let corpus = match corpus {
+            Some((examples, environment)) => {
+                let proof = corpus::run(repo, &job, &examples, &environment)?;
+                Some((examples, proof))
+            }
+            None => None,
+        };
+        surveyed.push(Surveyed {
+            job,
+            measured,
+            corpus,
+            corpus_time: started.elapsed(),
+        });
+    }
+    Ok(surveyed)
+}
+
+/// The checks of this run that are `wanted`, with all their commands found.
 ///
 /// # Errors
 ///
@@ -97,6 +150,7 @@ pub fn prepare<'a>(
     repo: &Repo,
     config: &'a Config,
     only: Option<&str>,
+    wanted: impl Fn(&Check) -> bool,
     with_corpus: bool,
 ) -> Result<Vec<Job<'a>>, NoVerdict> {
     let selected: Vec<(&String, &Check)> = config
@@ -115,11 +169,14 @@ pub fn prepare<'a>(
     }
     selected
         .into_iter()
+        .filter(|(_, check)| wanted(check))
         .map(|(name, check)| Job::prepare(repo, name, check, with_corpus))
         .collect()
 }
 
-fn incomplete(scope: &Scope) -> Vec<String> {
+/// Why a run with these flags does not cover everything.
+#[must_use]
+pub fn incomplete(scope: &Scope) -> Vec<String> {
     let mut reasons = Vec::new();
     if let Some(only) = &scope.only {
         reasons.push(format!("only check `{only}` was run (--only)"));
@@ -136,7 +193,8 @@ pub struct Measured {
     /// The numbers, or the problems that stand in their place: then nothing is known
     /// about the findings, and that is not the same as zero.
     pub counts: Result<Counts, Vec<Message>>,
-    pub notes: Vec<Message>,
+    /// Findings in the folder of the gate, which do not count.
+    pub dropped: usize,
     /// Open findings at or above `fail_on`.
     pub open: Option<u64>,
     pub run: Duration,
@@ -151,7 +209,7 @@ pub struct Measured {
 pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerdict> {
     let mut measured = Measured {
         counts: Err(Vec::new()),
-        notes: Vec::new(),
+        dropped: 0,
         open: None,
         run: Duration::ZERO,
         rerun: Duration::ZERO,
@@ -164,16 +222,7 @@ pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerd
         }
     };
     let (first, dropped) = keep(job.check, first);
-    if dropped > 0 {
-        measured.notes.push(
-            Message::new(
-                Code::B102,
-                format!("findings under {FOLDER} dropped: {dropped}"),
-                format!("exclude {FOLDER} in the settings of the tool"),
-            )
-            .check(job.name),
-        );
-    }
+    measured.dropped = dropped;
     let mut counts = count(job.name, &first);
     measured.open = Some(counts.values().map(|lines| lines.open.len() as u64).sum());
 

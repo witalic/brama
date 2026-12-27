@@ -9,9 +9,11 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -195,17 +197,67 @@ impl TestRepo {
         args: &[&str],
         change: impl FnOnce(&mut Command),
     ) -> Output {
+        let mut command = self.command(folder, args);
+        change(&mut command);
+        finished(command.output().unwrap())
+    }
+
+    fn command(&self, folder: &str, args: &[&str]) -> Command {
         let mut command = Command::new(&self.brama);
         isolated(&mut command, &self.outer)
             .args(args)
             .current_dir(self.root.join(folder));
-        change(&mut command);
-        let output = command.output().unwrap();
-        Output {
-            code: output.status.code().unwrap_or(-1),
-            text: String::from_utf8(output.stdout).unwrap(),
-            errors: String::from_utf8_lossy(&output.stderr).into_owned(),
+        command
+    }
+
+    /// Starts brama and does not wait for it.
+    ///
+    /// # Panics
+    ///
+    /// Brama cannot be started.
+    #[must_use]
+    pub fn start(&self, args: &[&str]) -> Started {
+        let mut command = self.command("", args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Started(command.spawn().unwrap())
+    }
+
+    /// Waits until a file appears.
+    ///
+    /// # Panics
+    ///
+    /// It does not appear.
+    pub fn wait_for(&self, path: &str) {
+        let path = self.root.join(path);
+        for _ in 0..600 {
+            if path.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
         }
+        panic!("{} did not appear", path.display());
+    }
+}
+
+/// A run of brama that goes on beside the test.
+#[derive(Debug)]
+pub struct Started(Child);
+
+impl Started {
+    /// # Panics
+    ///
+    /// Brama prints something that is not UTF-8.
+    #[must_use]
+    pub fn finish(self) -> Output {
+        finished(self.0.wait_with_output().unwrap())
+    }
+}
+
+fn finished(output: process::Output) -> Output {
+    Output {
+        code: output.status.code().unwrap_or(-1),
+        text: String::from_utf8(output.stdout).unwrap(),
+        errors: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 

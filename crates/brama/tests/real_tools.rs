@@ -314,8 +314,8 @@ markers_in = ["**/*.rs"]
 }
 
 #[test]
-fn scenarios_09_and_36_with_ruff() {
-    if !has_tool("scenarios_09_and_36_with_ruff", "ruff") {
+fn scenarios_09_36_and_48_with_ruff() {
+    if !has_tool("scenarios_09_36_and_48_with_ruff", "ruff") {
         return;
     }
     let repo = ruff_repo();
@@ -351,6 +351,23 @@ expect = []
     );
     repo.commit();
     repo.brama(&["check"]).has(0, &["GREEN"]);
+
+    // Scenario 48: a comment does not repair a clean example.
+    repo.write(
+        ".brama/corpus/ruff/used_import.py",
+        "import os  # noqa: F401\n",
+    );
+    repo.brama(&["check"]).has(
+        1,
+        &[
+            "B005 .brama/corpus/ruff/used_import.py:1  F401",
+            "1 problem in 1 check",
+        ],
+    );
+    repo.write(
+        ".brama/corpus/ruff/used_import.py",
+        "import os\n\nos.getcwd()\n",
+    );
 
     repo.write("ruff.toml", "lint.select = [\"F401\", \"E501\"]\n");
     repo.brama(&["check"])

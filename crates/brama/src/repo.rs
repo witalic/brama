@@ -9,8 +9,10 @@
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread;
 
 use crate::config::{Config, TextError};
 use crate::report::{Code, Message, NoVerdict};
@@ -57,11 +59,17 @@ impl Repo {
             .place(Some(FOLDER), None)
             .into());
         }
-        Ok(Self {
-            root: root.into(),
+        Ok(Self::at(root.into()))
+    }
+
+    /// A repository whose root is known. It may have no `.brama`.
+    #[must_use]
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            root,
             files: OnceCell::new(),
             tracked: OnceCell::new(),
-        })
+        }
     }
 
     /// # Errors
@@ -153,10 +161,15 @@ impl Repo {
             .transpose()
     }
 
-    fn read(&self, path: &str) -> Result<Option<String>, NoVerdict> {
+    /// The text of one of the gate's own files, if it is there.
+    ///
+    /// # Errors
+    ///
+    /// B009 if it cannot be read.
+    pub fn read(&self, path: &str) -> Result<Option<String>, NoVerdict> {
         match std::fs::read_to_string(self.root.join(path)) {
             Ok(text) => Ok(Some(text)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(file_error(
                 path,
                 TextError {
@@ -168,7 +181,7 @@ impl Repo {
     }
 }
 
-fn file_error(file: &str, error: TextError) -> NoVerdict {
+pub(crate) fn file_error(file: &str, error: TextError) -> NoVerdict {
     Message::new(Code::B009, error.text, format!("correct {file}"))
         .place(Some(file), error.line)
         .into()
@@ -202,7 +215,7 @@ fn list(text: &str) -> BTreeSet<String> {
 ///
 /// B012 if git cannot answer.
 pub fn is_ignored(root: &Path, path: &str) -> Result<bool, NoVerdict> {
-    let output = run_git(root, ["check-ignore", "-q", "--", path])?;
+    let output = run_git(root, ["check-ignore", "-q", "--", path], None)?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -215,14 +228,14 @@ fn git<S: AsRef<OsStr>>(
     folder: &Path,
     args: impl IntoIterator<Item = S>,
 ) -> Result<String, NoVerdict> {
-    let output = run_git(folder, args)?;
+    let output = run_git(folder, args, None)?;
     if !output.status.success() {
         return Err(refused(&output, "this is not a git work tree"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn refused(output: &Output, what: &str) -> NoVerdict {
+pub(crate) fn refused(output: &Output, what: &str) -> NoVerdict {
     let reason = String::from_utf8_lossy(&output.stderr);
     let reason = reason.lines().next().unwrap_or("no reason given").trim();
     Message::new(
@@ -233,22 +246,45 @@ fn refused(output: &Output, what: &str) -> NoVerdict {
     .into()
 }
 
-fn run_git<S: AsRef<OsStr>>(
+/// Runs `git` in `folder` and gives it `input`.
+///
+/// # Errors
+///
+/// B012 if `git` cannot be started.
+pub(crate) fn run_git<S: AsRef<OsStr>>(
     folder: &Path,
     args: impl IntoIterator<Item = S>,
+    input: Option<&[u8]>,
 ) -> Result<Output, NoVerdict> {
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(folder)
         .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            Message::new(
-                Code::B012,
-                format!("`git` cannot be started: {e}"),
-                "install git and make sure it is in PATH",
-            )
-            .into()
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
         })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut run = || {
+        let mut child = command.spawn()?;
+        let pipe = child.stdin.take();
+        thread::scope(|scope| {
+            if let (Some(mut pipe), Some(input)) = (pipe, input) {
+                // If git stops reading, its exit code says why.
+                scope.spawn(move || pipe.write_all(input));
+            }
+            child.wait_with_output()
+        })
+    };
+    run().map_err(|e: io::Error| {
+        Message::new(
+            Code::B012,
+            format!("`git` cannot be started: {e}"),
+            "install git and make sure it is in PATH",
+        )
+        .into()
+    })
 }

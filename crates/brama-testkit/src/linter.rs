@@ -37,6 +37,8 @@ fake-linter convert
   --exit-code <n>                    exit with this code whatever was found
   --corrupt                          print a broken report
   --no-runs                          print SARIF without a single run
+  --wait-for <file>                  write `<file>.started`, then wait for the file
+  --every-second <file>              find nothing in every second run; the file remembers
   --config <file>                    settings, if the file exists: lines `off <rule>` and
                                      `max-lines <n>`";
 
@@ -61,6 +63,7 @@ struct Options {
     exit_code: Option<u8>,
     corrupt: bool,
     no_runs: bool,
+    silent: bool,
     off: Vec<String>,
     max_lines: Option<usize>,
     targets: Vec<String>,
@@ -93,7 +96,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             &mut findings,
         );
     }
-    findings.retain(|finding| !options.off.contains(&finding.rule));
+    findings.retain(|finding| !options.silent && !options.off.contains(&finding.rule));
     let found = findings.iter().any(|f| !f.suppressed);
 
     let mut report = match options.format.as_str() {
@@ -128,6 +131,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         exit_code: None,
         corrupt: false,
         no_runs: false,
+        silent: false,
         off: Vec::new(),
         max_lines: None,
         targets: Vec::new(),
@@ -159,6 +163,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--corrupt" => options.corrupt = true,
             "--no-runs" => options.no_runs = true,
             "--config" => config = Some(value(&[])?),
+            "--every-second" => {
+                let file = value(&[])?;
+                options.silent = fs::remove_file(&file).is_ok();
+                if !options.silent {
+                    fs::write(&file, "").map_err(|e| format!("{file}: {e}"))?;
+                }
+            }
+            "--wait-for" => wait_for(&value(&[])?)?,
             flag if flag.starts_with("--") => {
                 return Err(format!("unknown option {flag}\n{USAGE}"));
             }
@@ -175,6 +187,18 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     }
     Ok(options)
+}
+
+/// Stands for a slow check, without guessing how long it takes.
+fn wait_for(file: &str) -> Result<(), String> {
+    fs::write(format!("{file}.started"), "").map_err(|e| format!("{file}: {e}"))?;
+    for _ in 0..600 {
+        if Path::new(file).exists() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(format!("{file} did not appear"))
 }
 
 fn walk(

@@ -60,6 +60,15 @@ pub fn folder(check: &str) -> String {
     format!("{FOLDER}/corpus/{check}")
 }
 
+/// The place of an example by its description: its own one or the usual one.
+#[must_use]
+pub fn own_place(check: &str, example: &Example) -> String {
+    example
+        .place
+        .clone()
+        .unwrap_or_else(|| format!("{DEFAULT_FOLDER}/{check}/{}", example.file))
+}
+
 /// Reads `examples.toml`.
 ///
 /// # Errors
@@ -108,12 +117,6 @@ pub fn place<'a>(
     check: &Check,
     examples: &'a [Example],
 ) -> (Vec<Placed<'a>>, Vec<Message>) {
-    let own_place = |example: &Example| {
-        example
-            .place
-            .clone()
-            .unwrap_or_else(|| format!("{DEFAULT_FOLDER}/{name}/{}", example.file))
-    };
     let mut problems = Vec::new();
     for rule in &check.rules {
         if !examples.iter().any(|example| example.expect.contains(rule)) {
@@ -147,7 +150,7 @@ pub fn place<'a>(
             continue;
         }
         let place = if example.is_clean() {
-            match pair_place(check, examples, example, &own_place) {
+            match pair_place(name, check, examples, example) {
                 Ok(place) => place,
                 Err(reason) => {
                     problems.push(about(
@@ -161,7 +164,7 @@ pub fn place<'a>(
                 }
             }
         } else {
-            own_place(example)
+            own_place(name, example)
         };
         placed.push(Placed { example, place });
     }
@@ -170,10 +173,10 @@ pub fn place<'a>(
 
 /// The place of a clean example, if it holds the border of its pair.
 fn pair_place(
+    check_name: &str,
     check: &Check,
     examples: &[Example],
     clean: &Example,
-    own_place: &dyn Fn(&Example) -> String,
 ) -> Result<String, String> {
     let name = clean
         .pair
@@ -186,7 +189,7 @@ fn pair_place(
     if pair.is_clean() {
         return Err(format!("its pair `{name}` is not a bad example"));
     }
-    let pair_place = own_place(pair);
+    let pair_place = own_place(check_name, pair);
     if check.corpus_isolated {
         // The clean example takes the place of its pair. Another place of its own would
         // promise something that does not happen.
@@ -197,7 +200,7 @@ fn pair_place(
             _ => Ok(pair_place),
         };
     }
-    let place = own_place(clean);
+    let place = own_place(check_name, clean);
     if folder_and_extension(&place) != folder_and_extension(&pair_place) {
         return Err(format!(
             "it lies in {place}, and its pair in {pair_place}: not the same folder and extension"
@@ -221,6 +224,10 @@ pub struct Shown {
     pub problems: Vec<Message>,
     /// The bad examples on which every expected rule fired, by name.
     pub fired: BTreeSet<String>,
+    /// For each declared rule, the number of examples that expect it and on which it fired.
+    pub rules: BTreeMap<String, usize>,
+    /// The clean examples without a problem, by name.
+    pub clean: BTreeSet<String>,
 }
 
 /// Compares the findings on each example with what it expects. Findings in other files,
@@ -247,8 +254,11 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
             continue;
         }
 
+        let before = shown.problems.len();
         for rule in &example.expect {
-            if !rules.contains_key(rule.as_str()) {
+            if rules.contains_key(rule.as_str()) {
+                *shown.rules.entry(rule.clone()).or_default() += 1;
+            } else {
                 shown.problems.push(
                     about(
                         name,
@@ -292,6 +302,9 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
                     .rule(rule)
                     .line(line),
                 );
+            }
+            if shown.problems.len() == before {
+                shown.clean.insert(example.file.clone());
             }
         } else if example
             .expect
@@ -542,6 +555,8 @@ expect = []
         let shown = judge("c", &check, &placed, &good);
         assert!(shown.problems.is_empty(), "{:?}", shown.problems);
         assert_eq!(shown.fired.len(), 2);
+        assert_eq!(shown.rules.values().copied().collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(shown.clean.len(), 1);
         assert!(unpaired("c", &placed, &shown.fired).is_empty());
 
         let shown = judge("c", &check, &placed, &good[1..]);
