@@ -38,6 +38,7 @@ fake-linter convert
   --corrupt                          print a broken report
   --no-runs                          print SARIF without a single run
   --wait-for <file>                  write `<file>.started`, then wait for the file
+  --inventory <file>                 write how many files and bytes the current folder has
   --every-second <file>              find nothing in every second run; the file remembers
   --config <file>                    settings, if the file exists: lines `off <rule>` and
                                      `max-lines <n>`";
@@ -170,6 +171,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     fs::write(&file, "").map_err(|e| format!("{file}: {e}"))?;
                 }
             }
+            "--inventory" => {
+                let file = value(&[])?;
+                let (files, bytes) = inventory(Path::new(".")).map_err(|e| e.to_string())?;
+                fs::write(&file, format!("{files} files, {bytes} bytes"))
+                    .map_err(|e| format!("{file}: {e}"))?;
+            }
             "--wait-for" => wait_for(&value(&[])?)?,
             flag if flag.starts_with("--") => {
                 return Err(format!("unknown option {flag}\n{USAGE}"));
@@ -187,6 +194,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     }
     Ok(options)
+}
+
+fn inventory(folder: &Path) -> std::io::Result<(u64, u64)> {
+    let mut sum = (0, 0);
+    for entry in folder.read_dir()? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        let (files, bytes) = if meta.is_dir() {
+            inventory(&entry.path())?
+        } else {
+            (1, meta.len())
+        };
+        sum = (sum.0 + files, sum.1 + bytes);
+    }
+    Ok(sum)
 }
 
 /// Stands for a slow check, without guessing how long it takes.

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `brama diff` needs the commit where the branch left its base.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Install ruff
+        run: pipx install ruff==0.16.9
+      - name: Install ESLint for the test repository
+        working-directory: testbed
+        run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: |
+          set -o pipefail
+          cargo test --locked --no-fail-fast 2>&1 | tee test.log
+          # Cargo counts a skipped test as passed. Here every tool is installed.
+          if grep '^SKIPPED' test.log; then
+            echo "::error::some tests were skipped"
+            exit 1
+          fi
+      - name: The gate on its own repository
+        run: |
+          cargo build --locked --release
+          target/release/brama check --strict
+      - name: Changes in the gate for the owner to review
+        if: github.event_name == 'pull_request'
+        run: |
+          # Exit code 1 asks for a review and is not a failure of the build.
+          target/release/brama diff --against "origin/${{ github.base_ref }}" || [ $? -eq 1 ]

@@ -2,7 +2,29 @@
 
 Доповнюється після кожного кроку з `prototype.uk.md`. Гілка `prototype-1`.
 
+## Підсумок
+
+Прототип першого етапу готовий: `init`, `check`, `accept`, `status`, `diff`. Умови з розділу 9 завдання:
+
+| Умова | Стан |
+|---|---|
+| Кожен із 62 сценаріїв пройдено або пропущено з прийнятою причиною | Пройдено всі 62, на Windows і на Linux. Пропущених немає |
+| `brama check` у самому репозиторії брами зелений | Так, із `--strict`, на обох системах. Таблиця винятків порожня |
+| CI зелений на Windows і Linux | **Не перевірено.** Файл написано, але запуститься він лише після публікації гілки |
+| Звіт і нотатки заповнені | Так. Три питання до власника — розділ 7 нотаток |
+
+**Послаблення власної брами** (розділ 3 завдання): немає. `accept --raise` не виконувався, правил і прикладів не
+прибирали.
+
+**Втрата `.git` 27 грудня.** Історію комітів видалив мій сценарій; причини, наслідки й відновлення — у
+`docs/incidents/2026-12-27-git-loss.uk.md`. Робочі файли не постраждали: контрольні суми всіх 108 до й після
+відновлення збіглись. Відтоді прогін на Linux працює лише в новій власній теці, зупиняється на першій помилці й
+порожній змінній і нічого не видаляє.
+
 ## 1. Зроблено
+
+Ідентифікатори до кроку 6 — назви станів: самих цих комітів після відновлення немає. Відповідність відновленим комітам —
+у розділі 3 опису інциденту.
 
 | Крок | Коміт | Що є |
 |---|---|---|
@@ -13,15 +35,14 @@
 | 4 | `c09e329` | Опис прикладів, тимчасове дерево, оточення, під'єднані теки, пара, ізольований запуск, режим `full`, корпус для cargo; B003, B004, B005, B008, B010. Досліди В-Е1, В-Е6, В-Е8 |
 | до 0.6 | `e3cef41` | Корпус без придушень, `accept` без перевірок формату `exit`, звірка оточення з диском, перевірка таблиці перед записом, замок таблиці. Сценарії 48–53 |
 | 5 | `d22f075` | Звіт про рівень захисту, `--repeat`, `--json`. Перевірки звіту в сценаріях 6 і 39 |
-| 6 | `Step 6: brama diff` | Порівняння двох станів: 17 видів змін у трьох класах, база — спільний предок або сам коміт, `--json`, коди виходу 0, 1, 2 |
+| 6 | `d10164d` | Порівняння двох станів: 17 видів змін у трьох класах, база — спільний предок або сам коміт, `--json`, коди виходу 0, 1, 2 |
+| до 0.7 | `ee6d541` | Корінь репозиторію від місця запуску, B013, поле `watch`, точніший `status`, порада B004. Сценарії 54–62 |
+| 7 | `Step 7: the test repository, the own gate and CI` | Шаблон `testbed/` і вісім тестів на ньому, еталон сценарію 15, заміри 17 і 28, власна `.brama`, CI |
 
-**Зупинка після кроку 6** за дорученням власника. Усі п'ять команд працюють.
+**Зупинка після кроку 7** з підсумковим звітом. Віддаленого репозиторію не налаштовано: публікує власник.
 
-Репозиторій git створено за дорученням власника: документи — перший коміт у `main`, далі гілка
-`prototype-1`. Віддаленого репозиторію не налаштовано.
-
-Ліцензія (Р40, розділ 4 завдання): документи рецензента закомічено окремо, `75a9a00`. Повідомлення з додатка A і
-рядок SPDX стоять на початку всіх 24 файлів Rust, звірено з текстом завдання побайтово; `license = "MPL-2.0"` — у
+Ліцензія (Р40, розділ 4 завдання): документи рецензента закомічено окремо. Повідомлення з додатка A і
+рядок SPDX стоять на початку всіх 42 файлів Rust у `crates/`, звірено з текстом завдання побайтово; `license = "MPL-2.0"` — у
 `Cargo.toml` обох пакетів. Файли, які створює `brama init`, і `testbed/` заголовка не мають.
 
 ## 2. Середовище
@@ -43,13 +64,13 @@ Linux — Ubuntu 24.04 у WSL: Rust 1.100.1, clippy 0.1.100, Node.js 24.19.0, ru
 
 | Сценарій | Тест |
 |---|---|
-| 1 | `step_2::scenario_01_green`, `step_4::scenario_01_the_corpus_is_part_of_a_complete_verdict` (несправжній лінтер) |
+| 1 | `step_2::scenario_01_green`, `step_4::scenario_01_…`; на всіх справжніх інструментах — `testbed::scenario_15_…` (перший стан) і `testbed::scenario_18_the_template_as_it_is` |
 | 2, 3 | `step_3::scenario_02_…`, `scenario_03_…` |
 | 4, 5 | `step_3::scenario_04_…`, `scenario_05_…`; `real_tools::scenarios_04_and_05_with_ruff`, `…_with_eslint` |
 | 6 | `step_3::scenario_06_…`; `real_tools::scenario_06_with_clippy`. Попередження у звіті — `step_5::scenario_06_…` |
 | 7, 8 | `step_4::scenario_07_…`, `scenario_08_…` |
 | 9 | `step_4::scenario_09_…`; `real_tools::scenarios_09_36_and_48_with_ruff` |
-| 10 | `step_2::scenario_10_…`; `real_tools::cargo_findings_failed_builds_and_failed_tests` |
+| 10 | `step_2::scenario_10_…`; `real_tools::cargo_findings_failed_builds_and_failed_tests`; `testbed::scenario_10_…` |
 | 11–13 | `step_3::scenario_11_…` – `scenario_13_…` |
 | 14 | `step_3::scenario_14_…`, `step_6::scenario_14_…` |
 | 16, 30 | `step_1::scenario_16_…`, `scenario_30_…` |
@@ -66,12 +87,21 @@ Linux — Ubuntu 24.04 у WSL: Rust 1.100.1, clippy 0.1.100, Node.js 24.19.0, ru
 | 40 | `step_3::scenario_40_…`, `markers::tests`, `glob::tests` |
 | 42 | `step_2::scenario_42_…` |
 | 44 | `step_3::scenario_44_…`; `real_tools::scenario_44_with_ruff` |
+| 15 | `testbed::scenario_15_the_same_output_on_every_system` |
+| 17, 28 | `measure::scenarios_17_and_28_…`, на вимогу; числа — розділ 4.5 |
+| 46 | `testbed::scenario_46_…` |
+| 54 | `step_1::scenario_54_…` |
+| 55 | `step_3::scenario_55_…` |
+| 56 | `step_5::scenario_56_…` |
+| 57–59, 61, 62 | `step_6::scenario_57_…` – `scenario_62_…` |
+| 60 | `step_4::scenario_60_…` |
 | 48 | `step_4::scenario_48_…`; `real_tools::scenarios_09_36_and_48_with_ruff` |
 | 49, 50 | `step_4::scenario_49_…`, `scenario_50_…` |
 | 51–53 | `step_3::scenario_51_…`, `scenario_52_…` (два тести), `scenario_53_…` |
 | 25–27, 29, 34, 35, 41 | `step_6::scenario_25_…` – `scenario_41_…` |
 
-Ще не написано: 15, 17, 28, 46 — крок 7.
+На шаблоні `testbed/` зі справжніми інструментами разом: 1–6, 9–13, 15, 18, 23 і 46 (`testbed::…`). Це покриває обов'язковий
+перелік із `testbed.uk.md`, крім 38: його проходить `real_tools`.
 
 Пропущених тестів у цих прогонах немає. Тест без свого інструмента `cargo test` показує як `ok`, тому він друкує рядок
 `SKIPPED <тест>: <причина>`; рахувати треба за цими рядками. Посилання на теку потрібне лише двом тестам
@@ -190,6 +220,54 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 `brama diff` на репозиторії з 50 000 відстежуваних файлів, release, Windows: 403, 314, 315 мс, коли оточенням
 оголошено один файл; 4,1 с, коли під `corpus_context` підпадають усі 50 000.
 
+Крок 7 разом з узгодженням із версією 0.7, Windows. Порядок: `cargo clippy`, модульні тести, `brama-testkit`, `linter`,
+`step_1`, `step_2`, `step_5`, `step_3`, `step_4`, `step_6`, `real_tools`, `testbed`, `measure`. Разом 205 пройдено, один
+замір не входить у звичайний прогін:
+
+```
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.04s
+test result: ok. 64 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.86s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.72s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.55s
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.45s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.82s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.28s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.54s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+Linux, разом 206. Порядок: `cargo clippy`, модульні тести, `measure`, `real_tools`, `step_1` – `step_6`, `testbed`,
+`brama-testkit`, `linter`:
+
+```
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.63s
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.75s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.08s
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.26s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+```
+
+Власна брама, `brama check --strict`:
+
+```
+Windows: summary: 0 problems, 0 notes; total 62.4 s: checks 57.8 s, rerun 0.0 s, corpus 4.6 s, gate 0.1 s
+Linux:   summary: 0 problems, 0 notes; total 19.0 s: checks 16.4 s, rerun 0.0 s, corpus 2.6 s, gate 0.0 s
+```
+
+Майже весь цей час — `cargo test` самого репозиторію.
+
 ### 4.1 Файл, якого інструмент не розібрав
 
 Доручення власника до кроку 7. Зроблено раніше, бо від відповіді залежав читач SARIF. Версії — з розділу 2.
@@ -238,6 +316,19 @@ the client`. У середовищі другого рецензента заб�
 брама цього не помічає: вердикт зелений. На місці пари (`corpus_isolated`) помічає: B005. Ціна — окремий запуск
 інструмента на кожен приклад. Тест: `step_4::experiment_e8_…`.
 
+### 4.5 Сценарії 17 і 28: 50 000 файлів
+
+Release, медіана семи прогонів, мілісекунди. Перевірка — несправжній лінтер, тож числа показують ціну самої брами.
+
+| Стан | Windows: перевірка / корпус / власні витрати | Linux: те саме | Дерево корпусу |
+|---|---|---|---|
+| Малий репозиторій | 6 / 8 / 50 | 0 / 1 / 3 | 2 файли, 14 байтів |
+| Сценарій 17: ще 50 000 відстежуваних файлів, яких ніхто не читає | 6 / 8 / 130 | 0 / 1 / 48 | 2 файли, 14 байтів |
+| Сценарій 28: ті самі файли під `markers_in` | 6 / 9 / 3240 | 0 / 2 / 318 | 2 файли, 14 байтів |
+
+Час корпусу й обсяг скопійованого не змінились. Сторонні файли додають лише час, за який git складає їх перелік. Пошук
+позначок росте з кількістю файлів і видно його саме у власних витратах, як вимагає розділ 1.1.
+
 ## 5. Нові записи в нотатках
 
 Крок 1: відповіді власника В-1 – В-5, залежності, прогалини 1–13, позначки й прапорці несправжнього лінтера.
@@ -250,7 +341,15 @@ the client`. У середовищі другого рецензента заб�
 Узгодження з версією 0.6: записи 60–66. Крок 5: записи 67–76. Крок 6: записи 77–89, одне відкрите питання й одне
 рішення власника (розділ 6 нотаток).
 
+Узгодження з версією 0.7: записи 90–96. Крок 7: записи 97–106 і три питання до власника (розділ 7 нотаток).
+
 ## 6. Не зроблено і чому
 
-- Крок 7: робота зупинена після кроку 6 за дорученням власника. Туди належать шаблон `testbed/` цілком, сценарії 15, 17,
-  28 і 46, власна тека `.brama` цього репозиторію, CI і рішення про залишки після аварійного завершення (В-Е11).
+- **CI не запускався.** Гілку публікує власник. Чи є на машинах GitHub усе, на що спирається файл (`rustup`, `pipx`,
+  створення junction), покаже перший прогін.
+- **Р41** (попередження, коли копії історії поза машиною не видно): фундамент відкладає реалізацію на час після прототипу.
+- **Заміри вартості щоденної роботи** (розділ 11.1 специфікації) виконують власник і рецензенти. Потрібні для них числа
+  вердикт показує.
+- **В-Е6**: на машині власника junction працює, у середовищі другого рецензента колись був заборонений; причини я не
+  встановив.
+- `README.md` досі каже, що коду ще немає. Це документ архітектора, тож я його не змінював.

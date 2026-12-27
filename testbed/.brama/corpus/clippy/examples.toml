@@ -1,0 +1,5 @@
+# The build has to see the example, so it lies where cargo looks for programs.
+[[example]]
+file = "len_zero.rs"
+place = "src/bin/len_zero.rs"
+expect = ["clippy::len_zero"]

@@ -1,0 +1,35 @@
+# The gate of the test repository: one check for each way to count suppressed findings.
+version = 1
+
+[check.ruff]
+run = ["ruff", "check", "--no-cache", "--output-format", "sarif", "."]
+format = "sarif"
+rules = ["F401", "T201"]
+suppressed = "rerun"
+run_unsuppressed = ["ruff", "check", "--no-cache", "--ignore-noqa", "--output-format", "sarif", "."]
+failure_rules = ["invalid-syntax"]
+corpus_context = ["ruff.toml"]
+
+[check.eslint]
+run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "."]
+format = "sarif"
+rules = ["max-lines", "no-console"]
+suppressed = "reported"
+corpus_context = ["eslint.config.mjs", "package.json"]
+corpus_link = ["node_modules"]
+
+[check.clippy]
+run = ["cargo", "clippy", "--message-format=json", "-q", "--", "-W", "clippy::correctness"]
+format = "brama"
+convert = "builtin:cargo"
+rules = ["clippy::len_zero"]
+suppressed = "markers"
+markers = ['#!?\[allow\((?P<rule>clippy::\w+)\)\]']
+markers_in = ["**/*.rs"]
+corpus_context = ["Cargo.toml", "Cargo.lock"]
+corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
+
+[check.tests]
+run = ["cargo", "test", "-q"]
+format = "exit"
+watch = ["Cargo.toml"]

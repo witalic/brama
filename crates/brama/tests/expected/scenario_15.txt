@@ -1,0 +1,170 @@
+== green check: exit code 0
+brama: GREEN — stage 1, the gate's own files are not signed
+summary: 0 problems, 0 notes
+== green status: exit code 0
+brama status — stage 1, the gate's own files are not signed
+  clippy      suppressed findings: counted by markers — a file-wide marker hides new violations
+              corpus: sparse, tool settings in context
+              `brama diff` watches: Cargo.lock, Cargo.toml
+    clippy::len_zero  proven (1 example)       exceptions: 1 suppressed in 1 file
+  eslint      suppressed findings: counted from the report of the tool
+              corpus: sparse, tool settings in context
+              clean examples: 1 — checked beside its pair (indirect evidence)
+              `brama diff` watches: eslint.config.mjs, package.json
+    max-lines  proven (1 example)
+    no-console  proven (1 example)       exceptions: 1 suppressed in 1 file
+  ruff        suppressed findings: counted by rerun
+              corpus: sparse, tool settings in context
+              clean examples: 1 — checked beside its pair (indirect evidence)
+              `brama diff` watches: ruff.toml
+    F401      proven (1 example)
+    T201      proven (1 example)       exceptions: 2 open, 1 suppressed in 1 file
+    invalid-syntax  a failure of the check, never an exception
+  tests       suppressed findings: not counted
+              `brama diff` watches: Cargo.toml
+    tests     unproven by design (no example possible)
+numbers are messages of the tools: a place that a tool reports twice counts twice
+== red check: exit code 1
+brama: RED — stage 1, the gate's own files are not signed
+  clippy
+    B006 check failed: the build did not finish (exit code 101)
+         run `cargo clippy --message-format=json -q -- -W clippy::correctness` to see the failure
+         | src/lib.rs:8  error[E0308]: mismatched types
+  eslint
+    B001 web/deep/new.js:2  no-console  open findings: 1, allowed: 0
+         fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+  ruff
+    B005 .brama/corpus/ruff/used_import.py:1  F401  a declared rule fired on an example that does not expect it
+         correct the example, or add the rule to its `expect`
+    B101 py/app/main.py  T201  open findings: 1, allowed: 2
+         run `brama accept` to lower the table by 1
+    B002 py/app/main.py:10  T201  suppressed findings: 2, allowed: 1
+         remove the suppression, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+    B001 py/app/new file ї.py:1  F401  open findings: 1, allowed: 0
+         fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+  tests
+    B006 check failed without findings (exit code 101)
+         run `cargo test -q` to see the failure
+summary: 6 problems in 4 checks, 1 note
+== red check, strict: exit code 1
+brama: RED (INCOMPLETE: only check `ruff` was run (--only)) — stage 1, the gate's own files are not signed
+  ruff
+    B005 .brama/corpus/ruff/used_import.py:1  F401  a declared rule fired on an example that does not expect it
+         correct the example, or add the rule to its `expect`
+    B101 py/app/main.py  T201  open findings: 1, allowed: 2
+         run `brama accept` to lower the table by 1
+    B002 py/app/main.py:10  T201  suppressed findings: 2, allowed: 1
+         remove the suppression, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+    B001 py/app/new file ї.py:1  F401  open findings: 1, allowed: 0
+         fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+summary: 4 problems in 1 check, 0 notes
+== red status: exit code 0
+brama status — stage 1, the gate's own files are not signed
+  clippy      suppressed findings: counted by markers — a file-wide marker hides new violations
+              corpus: sparse, tool settings in context
+              `brama diff` watches: Cargo.lock, Cargo.toml
+              findings: NOT KNOWN, the check gave B006 — see `brama check`
+              repeat: the same results in two runs (not a proof)
+    clippy::len_zero  proven (1 example)       exceptions: 1 suppressed in 1 file
+  eslint      suppressed findings: counted from the report of the tool
+              corpus: sparse, tool settings in context
+              clean examples: 1 — checked beside its pair (indirect evidence)
+              `brama diff` watches: eslint.config.mjs, package.json
+              repeat: the same findings in two runs (not a proof)
+    max-lines  proven (1 example)
+    no-console  proven (1 example)       exceptions: 1 suppressed in 1 file
+  ruff        suppressed findings: counted by rerun
+              corpus: sparse, tool settings in context
+              corpus problems: 1 (B005) — see `brama check`
+              clean examples: 1, NOT PROVEN: 1 — checked beside its pair (indirect evidence)
+              `brama diff` watches: ruff.toml
+              repeat: the same findings in two runs (not a proof)
+    F401      proven (1 example)
+    T201      proven (1 example)       exceptions: 2 open, 1 suppressed in 1 file
+    invalid-syntax  a failure of the check, never an exception
+  tests       suppressed findings: not counted
+              `brama diff` watches: Cargo.toml
+              findings: NOT KNOWN, the check gave B006 — see `brama check`
+              repeat: the same results in two runs (not a proof)
+    tests     unproven by design (no example possible)
+numbers are messages of the tools: a place that a tool reports twice counts twice
+== accept: exit code 1
+brama accept — stage 1, the gate's own files are not signed
+  lowered
+    ruff  T201 py/app/main.py  open 2 -> 1
+  unresolved
+    clippy
+      B006 check failed: the build did not finish (exit code 101)
+           run `cargo clippy --message-format=json -q -- -W clippy::correctness` to see the failure
+           | src/lib.rs:8  error[E0308]: mismatched types
+    eslint
+      B001 web/deep/new.js:2  no-console  open findings: 1, allowed: 0
+           fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+    ruff
+      B002 py/app/main.py:10  T201  suppressed findings: 2, allowed: 1
+           remove the suppression, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+      B001 py/app/new file ї.py:1  F401  open findings: 1, allowed: 0
+           fix the code, or run `brama accept --raise` and have the owner review .brama/exceptions.toml
+summary: 1 lowered, 0 raised, 4 unresolved; .brama/exceptions.toml updated
+== accept --raise: exit code 1
+brama accept — stage 1, the gate's own files are not signed
+  raised
+    eslint  no-console web/deep/new.js  open 0 -> 1
+    ruff  T201 py/app/main.py  suppressed 1 -> 2
+    ruff  F401 py/app/new file ї.py  open 0 -> 1
+  unresolved
+    clippy
+      B006 check failed: the build did not finish (exit code 101)
+           run `cargo clippy --message-format=json -q -- -W clippy::correctness` to see the failure
+           | src/lib.rs:8  error[E0308]: mismatched types
+summary: 0 lowered, 3 raised, 1 unresolved; .brama/exceptions.toml updated
+== diff: exit code 1
+brama diff — working tree against <base> (merge base with main), stage 1
+  WEAKER
+    eslint  limit-raised      no-console web/deep/new.js  open 0 -> 1
+    ruff    limit-raised      F401 py/app/new file ї.py  open 0 -> 1
+    ruff    limit-raised      T201 py/app/main.py  suppressed 1 -> 2
+  UNCLEAR
+    ruff    example-changed   used_import.py
+    ruff    context-changed   ruff.toml
+  STRONGER
+    ruff    limit-lowered     T201 py/app/main.py  open 2 -> 1
+summary: 3 weaker, 2 unclear, 1 stronger
+== the table
+# Written by `brama accept`. By hand, only lower the numbers and remove entries.
+version = 1
+
+[[exception]]
+check = "clippy"
+rule = "clippy::len_zero"
+file = "src/lib.rs"
+open = 0
+suppressed = 1
+
+[[exception]]
+check = "eslint"
+rule = "no-console"
+file = "web/deep/new.js"
+open = 1
+suppressed = 0
+
+[[exception]]
+check = "eslint"
+rule = "no-console"
+file = "web/main.js"
+open = 0
+suppressed = 1
+
+[[exception]]
+check = "ruff"
+rule = "T201"
+file = "py/app/main.py"
+open = 1
+suppressed = 2
+
+[[exception]]
+check = "ruff"
+rule = "F401"
+file = "py/app/new file ї.py"
+open = 1
+suppressed = 0

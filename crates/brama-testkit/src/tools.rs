@@ -71,6 +71,60 @@ pub fn add_eslint(test: &str, repo: &TestRepo) -> Option<String> {
     ))
 }
 
+/// A repository with a copy of the template in `testbed/`, in its green state. ESLint runs
+/// from the packages of the template, without a copy of them and without a link.
+///
+/// Without one of the tools prints why the test is skipped.
+///
+/// # Panics
+///
+/// The template cannot be copied.
+#[must_use]
+pub fn testbed_repo(test: &str, brama: &str) -> Option<TestRepo> {
+    let repo = TestRepo::new(brama);
+    let eslint = add_eslint(test, &repo)?;
+    if !has_tool(test, "ruff") || !has_clippy(test) {
+        return None;
+    }
+    copy_template(&testbed(), &repo.root);
+    repo.change(
+        ".brama/brama.toml",
+        "\"npx\", \"eslint\", \"-f\", \"@microsoft/eslint-formatter-sarif\"",
+        &eslint,
+    );
+    repo.change(
+        ".brama/brama.toml",
+        "corpus_link = [\"node_modules\"]\n",
+        "",
+    );
+    repo.commit();
+    Some(repo)
+}
+
+/// Copies the template without what its tools have made in it.
+///
+/// # Panics
+///
+/// A file cannot be copied.
+pub fn copy_template(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if ["node_modules", "target", ".ruff_cache"]
+            .iter()
+            .any(|n| name == *n)
+        {
+            continue;
+        }
+        if entry.path().is_dir() {
+            copy_template(&entry.path(), &to.join(name));
+        } else {
+            fs::copy(entry.path(), to.join(name)).unwrap();
+        }
+    }
+}
+
 /// Puts `testbed/node_modules` into the repository as a link. Only scenario 18 needs it.
 ///
 /// # Errors

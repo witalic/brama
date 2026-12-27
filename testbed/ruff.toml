@@ -1,0 +1,4 @@
+extend-exclude = [".brama"]
+
+[lint]
+select = ["E501", "F401", "T201"]

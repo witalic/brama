@@ -1,0 +1,23 @@
+# Written by `brama accept`. By hand, only lower the numbers and remove entries.
+version = 1
+
+[[exception]]
+check = "clippy"
+rule = "clippy::len_zero"
+file = "src/lib.rs"
+open = 0
+suppressed = 1
+
+[[exception]]
+check = "eslint"
+rule = "no-console"
+file = "web/main.js"
+open = 0
+suppressed = 1
+
+[[exception]]
+check = "ruff"
+rule = "T201"
+file = "py/app/main.py"
+open = 2
+suppressed = 1

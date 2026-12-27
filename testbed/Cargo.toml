@@ -1,0 +1,8 @@
+[package]
+name = "brama-testbed"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+# A repository of its own, also when it lies inside another one.
+[workspace]

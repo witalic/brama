@@ -10,3 +10,6 @@ Thumbs.db
 
 # Local agent settings
 .claude/settings.local.json
+
+# The lock of `brama accept`, if it was interrupted
+/.brama/exceptions.toml.lock

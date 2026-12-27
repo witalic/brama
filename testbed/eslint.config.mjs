@@ -1,4 +1,5 @@
 export default [
+  { ignores: [".brama/**", "target/**"] },
   {
     rules: {
       "no-console": "error",

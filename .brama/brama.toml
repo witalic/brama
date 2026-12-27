@@ -1,0 +1,22 @@
+# The gate of its own repository. Build it first and run the built program, for example
+# `cargo build --release` and `target/release/brama check`: cargo cannot replace a program
+# that is running.
+version = 1
+
+[check.clippy]
+run = ["cargo", "clippy", "--message-format=json", "-q", "--", "-W", "clippy::correctness"]
+format = "brama"
+convert = "builtin:cargo"
+rules = ["clippy::len_zero", "unused_variables"]
+suppressed = "markers"
+# Only at the start of a line: the tests have such marks inside texts.
+markers = ['^\s*#!?\[(?:allow|expect)\((?P<rule>[\w:]+)']
+markers_in = ["crates/**/*.rs"]
+# The fake linter is a declared program, so cargo needs its files to read the workspace.
+corpus_context = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "crates/brama-testkit/src/**/*.rs"]
+corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "-p", "brama", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
+
+[check.tests]
+run = ["cargo", "test", "-q"]
+format = "exit"
+watch = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".github/workflows/*"]

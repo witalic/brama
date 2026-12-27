@@ -1,0 +1,16 @@
+# The build has to see the examples, so they lie where cargo looks for programs.
+[[example]]
+file = "len_zero.rs"
+place = "crates/brama/src/bin/len_zero.rs"
+expect = ["clippy::len_zero"]
+
+[[example]]
+file = "is_empty.rs"
+place = "crates/brama/src/bin/is_empty.rs"
+pair = "len_zero.rs"
+expect = []
+
+[[example]]
+file = "unused_variable.rs"
+place = "crates/brama/src/bin/unused_variable.rs"
+expect = ["unused_variables"]

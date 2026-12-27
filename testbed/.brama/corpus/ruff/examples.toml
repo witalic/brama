@@ -1,0 +1,13 @@
+[[example]]
+file = "print_in_core.py"
+place = "py/app/core/print_in_core.py"
+expect = ["T201"]
+
+[[example]]
+file = "unused_import.py"
+expect = ["F401"]
+
+[[example]]
+file = "used_import.py"
+pair = "unused_import.py"
+expect = []
