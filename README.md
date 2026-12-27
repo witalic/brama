@@ -31,6 +31,26 @@ Without the second stage the gate protects only against an agent that does not t
 The foundation says so plainly, and so does this page. Until then `brama diff` shows the owner what changed
 in those files.
 
+## What the first stage does not see
+
+The gate counts and compares; it does not understand code. Know these limits before relying on a green
+verdict.
+
+- **One violation replaced by another.** Exceptions are counted per rule and per file. Remove one violation
+  of a rule and add another one in the same file: the count is the same, and the verdict is green.
+- **A form of suppression that the marker expression does not describe.** Where suppressions are counted by
+  markers, the gate sees only what the expression matches.
+- **A rule switched off by settings.** A settings file in a subdirectory, or a line in a manifest, can switch
+  a rule off for a part of the code. The gate shows such a change only when the file is named in `watch`.
+- **A rule is proven only where its example lies.** A bad example shows that the rule fires in that place
+  with those settings, not everywhere.
+- **A deleted or emptied test.** A skip marker on a test is counted; a test that is gone is not.
+- **Changes to the gate's own files.** `brama diff` shows them to the owner, and nothing stops them until
+  the second stage.
+- **What the project's tools do not detect.** The gate brings no checks of its own.
+
+Each limit is described in the [first-stage description](docs/stage-1.md).
+
 ## Trying the prototype
 
 You need Rust (stable) and git. The checks themselves are your project's own tools.
@@ -130,6 +150,26 @@ Brama — це брама між агентами-розробниками і г
 
 Без другого етапу брама захищає лише від агента, який не чіпає її власних файлів. Фундамент каже це прямо,
 і ця сторінка теж. До того `brama diff` показує власникові, що змінилось у цих файлах.
+
+## Чого перший етап не бачить
+
+Брама рахує й порівнює; коду вона не розуміє. Ці межі варто знати до того, як покладатись на зелений
+вердикт.
+
+- **Заміну одного порушення іншим.** Винятки рахуються за правилом і файлом. Прибрати одне порушення правила
+  й додати інше в тому самому файлі: кількість та сама, вердикт зелений.
+- **Форму придушення, якої не описує вираз позначок.** Там, де придушені рахуються за позначками, брама
+  бачить лише те, під що підходить вираз.
+- **Правило, вимкнене налаштуваннями.** Файл налаштувань у підтеці чи рядок у маніфесті може вимкнути
+  правило для частини коду. Брама покаже таку зміну лише тоді, коли файл названо у `watch`.
+- **Правило доведене лише там, де лежить приклад.** Поганий приклад показує, що правило спрацьовує в цьому
+  місці з цими налаштуваннями, а не всюди.
+- **Видалений чи спорожнений тест.** Позначку пропуску на тесті брама рахує; тест, якого вже немає, — ні.
+- **Зміни у власних файлах брами.** `brama diff` показує їх власникові, але до другого етапу ніщо їх не
+  зупиняє.
+- **Те, чого не ловлять інструменти проєкту.** Власних перевірок брама не приносить.
+
+Кожну межу описано в [описі першого етапу](docs/stage-1.uk.md).
 
 ## Як спробувати прототип
 

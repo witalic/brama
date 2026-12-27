@@ -1,6 +1,6 @@
 # Brama — first stage: behaviour
 
-**Status:** draft 0.8, proposal. This is the minimal description from which the coding agent writes a prototype
+**Status:** draft 0.10, proposal. This is the minimal description from which the coding agent writes a prototype
 and the reviewer checks it (D21 of the foundation). After the test on a real repository the document is refined.
 Version 0.3 brings in the answers to the five defects from `issues-and-proposals.uk.md` (2026-12-15):
 sections 4–8, the new section 10 and scenarios 19–27. Version 0.4 brings in the corrections from the review
@@ -18,7 +18,11 @@ scenarios 54–62. Version 0.8 brings in the decisions made on the summary of th
 `reviews/pilot-summary.uk.md` (2026-12-27): a report in a file through the `{report}` substitution, links
 in place of the gate's files, a failed cargo build, what counts as proof in the corpus, wider
 configuration samples, a new kind of change in `brama diff`, leftovers of an interrupted run;
-scenarios 63–75.
+scenarios 63–75. Version 0.9 brings in what step 8 of the prototype showed (2026-12-27): decision E51 about
+a tool that failed and named only passed rules, clarifications about `{report}`, the lock and an example
+behind a link; scenarios 76–78. Version 0.10 brings in six decisions of the owner of 2026-12-27 on findings
+made after step 8: markers of skipped tests, `rerun` stronger than `reported`, allowed exit codes, the
+output of failed tests, the status of a suppression in SARIF; scenarios 79–84.
 
 This is the English translation of `stage-1.uk.md`, which is the working original, section for section.
 
@@ -109,7 +113,8 @@ watch = ["**/ruff.toml", "**/.ruff.toml", "**/pyproject.toml"]
 run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "."]
 format = "sarif"
 rules = ["no-console"]
-suppressed = "reported"
+suppressed = "rerun"
+run_unsuppressed = ["npx", "eslint", "--no-inline-config", "-f", "@microsoft/eslint-formatter-sarif", "."]
 corpus_context = ["eslint.config.mjs", "package.json"]
 corpus_link = ["node_modules"]
 
@@ -129,6 +134,9 @@ corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", 
 run = ["cargo", "test", "-q"]
 format = "exit"
 watch = ["Cargo.toml"]
+suppressed = "markers"
+markers = ['#\[\s*ignore\b', 'cfg_attr\s*\(.*\bignore\b']
+markers_in = ["**/*.rs"]
 ```
 
 Fields of a check:
@@ -142,7 +150,8 @@ Fields of a check:
 | `rules` | Declared rules: each needs an example in the corpus | no |
 | `unproven` | Rules for which an example is impossible. They apply, but the report marks them as unproven | no |
 | `failure_rules` | Failure rules: a finding of such a rule means that the tool could not check a file. That is a check failure (section 4), and there is no exception for it | no |
-| `suppressed` | How the gate learns about suppressed findings: `reported`, `rerun`, `markers` or `none`. Default `none` | no |
+| `exit_codes` | The exit codes with which the tool ends normally. Default `[0, 1]`. Another code, or an end by a signal, is a failure of the check, whatever the report holds. Not for the `exit` format | no |
+| `suppressed` | How the gate learns about suppressed findings: `reported`, `rerun`, `markers` or `none`. Default `none`. For a check of the `exit` format, only `markers` or `none` | no |
 | `run_unsuppressed` | For `rerun`: the same check with suppressions switched off | for `rerun` |
 | `markers` | For `markers`: regular expressions of markers. A named group `rule`, if present, gives the rule; without it the marker is counted under the rule `*` | for `markers` |
 | `markers_in` | For `markers`: patterns of files in which to look for markers | for `markers` |
@@ -154,17 +163,20 @@ Fields of a check:
 | `watch` | Patterns of files whose change `brama diff` shows to the owner: the tool's settings, the configuration of tests. It works for any format. It does not affect the run of the checks or of the corpus; a pattern that matches no file is not an error | no |
 
 **A report in a file.** If the tool does not write its report to standard output, the command contains the
-`{report}` substitution, for example `["tool", "--output", "{report}"]`. Before every run of the command
-the gate creates a new directory of its own among the temporary files and substitutes the path to a file
-in it; after reading the report it removes the directory. Every run of every process has its own file:
-two processes of the gate do not read each other's reports, and an old report cannot pass for a new one.
-If `{report}` is in `run`, it must also be in `run_unsuppressed` and `corpus_run` when they are declared;
-otherwise it is B009. If the command did not create the file, that is a report error (B007). There is no
-`report` field: a configuration with it is B009 with advice to use the substitution. A tool that can write
-only to a fixed path is run through a script of the project that moves the report.
+`{report}` substitution, for example `["tool", "--output", "{report}"]`. Before every run of the command the
+gate creates a new directory of its own among the temporary files and substitutes the path to a file in it;
+after reading the report it removes the directory. Every run of every process has its own file: two
+processes of the gate do not read each other's reports, and an old report cannot pass for a new one. If
+`{report}` is in one of the commands of a check — `run`, `run_unsuppressed`, `corpus_run` — it must be in
+every declared one; otherwise it is B009. In a check of the `exit` format the substitution works too, but
+the gate does not read the file: only the exit code decides. If the command did not create the file, that is
+a report error (B007). There is no `report` field: a configuration with it is B009 with advice to use the
+substitution. A tool that can write only to a fixed path is run through a script of the project that moves
+the report.
 
 A check with `format = "exit"` declares no rules. Its only rule is named after the check itself and belongs
-to the unproven ones. Its failure always gives a red verdict, and there is no exception for it (section 4).
+to the unproven ones. It has no findings, but it can have markers: that is how skipped tests are counted
+(section 5). Its failure always gives a red verdict, and there is no exception for it (section 4).
 
 File patterns (`markers_in`, `corpus_context`, `watch`) and marker expressions work the same on all platforms:
 
@@ -219,7 +231,8 @@ How the gate reads SARIF:
   relative to the root; a path outside the repository is a report error;
 - the level is taken from the finding, or if absent there from the rule's description, or if absent there too,
   `warning`;
-- a finding with a non-empty `suppressions` field is suppressed;
+- a finding with a non-empty `suppressions` field is suppressed if none of the suppressions has the status
+  `rejected` or `underReview`. Otherwise it is open: a suppression that was not accepted suppresses nothing;
 - a report must hold at least one run in `runs`, and every run a list of `results`, even an empty one.
   Otherwise it is a report error: the tool checked nothing;
 - a result whose `kind` is given and is not `fail` has, without a level of its own, the level `note`. The
@@ -235,8 +248,15 @@ A **check failure** (B006) means that the tool did not finish its work, so its l
 incomplete. The verdict is red. A failure is:
 
 - a non-zero exit code and a report without a single finding. Findings are counted before filtering by
-  `fail_on` and suppressions: if there are any, even all suppressed, it is not a failure;
-- a non-zero exit code of a check of the `exit` format;
+  `fail_on` and suppressions: if there are any, even all suppressed, it is not a failure. A SARIF result
+  with a `kind` other than `fail` and without a level of its own is not a finding here: a passed rule does
+  not explain why the tool ended with an error;
+- an exit code that is not in the `exit_codes` of the check, or an end by a signal — whatever the report
+  holds. By default 0 and 1 are normal: linters report findings with one. A tool that crashed after a part
+  of the report would otherwise pass for a complete one, and `brama accept` would lower limits on
+  incomplete data;
+- a non-zero exit code of a check of the `exit` format. The message shows the last lines of what the
+  command printed, up to twenty from each stream: the reason is visible without running the tests again;
 - a SARIF report in which at least one run has `executionSuccessful = false`. That is how ESLint reports a
   file it could not parse: the file is not among the findings;
 - output of `builtin:cargo` in which at least one `build-finished` line has `success: false`, whatever
@@ -281,18 +301,30 @@ exceeded, the verdict names the line of the first finding that does not fit in i
 the file: the table keeps no lines.
 
 The table is read strictly as well. An unknown field and two entries for one triple are B009; a missing
-counter is zero. An entry for a check of the `exit` format and an entry for a rule from `failure_rules` are
-B009: there is no exception for a failure. An entry for a check that is not in the configuration is the
-message B101; `brama accept` removes it.
+counter is zero. An entry for a rule from `failure_rules` is B009: there is no exception for a failure. For
+the same reason an entry for a check of the `exit` format can have only the `suppressed` counter, and only
+when the check counts markers; an entry with `open` is B009. An entry for a check that is not in the
+configuration is the message B101; `brama accept` removes it.
 
 How suppressed findings are counted depends on the check's `suppressed` field:
 
 | Value | What the gate does |
 |---|---|
-| `reported` | Takes the findings marked as suppressed from the report |
-| `rerun` | Also runs `run_unsuppressed`. Suppressed = the findings of the second run minus those of the first, per triple |
+| `reported` | Takes the findings marked as suppressed from the report. Sees only what the tool itself calls a suppression |
+| `rerun` | Also runs `run_unsuppressed`. Suppressed = the findings of the second run minus those of the first, per triple. Sees everything that the second run switches off |
 | `markers` | Looks for the declared expressions in the files of `markers_in`. Each match is one suppressed finding in that file; the rule comes from the `rule` group, or is `*` |
 | `none` | Suppressed findings are not counted, and the protection report says so plainly |
+
+`reported` and `rerun` are not equal. A rule can be switched off not by a suppression but by a setting
+right in the code file: in ESLint that is the comment `/* eslint no-console: "off" */`. The tool does not
+regard it as a suppression and does not mark it in the report, so `reported` will not see it. `rerun` with
+a flag that switches off both suppression comments and such settings will: for ESLint that is
+`--no-inline-config`, as in the sample of section 3. The price is a second run of the tool.
+
+A check of the `exit` format can count markers like any other: with the `markers` way. That makes a
+skipped test visible: a new skip marker is B002 until the owner accepts it into the table. Markers are
+counted from the files, so the tests need not be run for that. A deleted test, a test with an empty body
+or one switched off by a build condition is not a marker: the first stage does not see these.
 
 With the `markers` way the gate sees only the suppressions that the expression describes. A form that it
 does not describe stays invisible, and a new suppression passes as green. So the expression has to catch
@@ -310,7 +342,8 @@ A suppression marker that names a rule from `failure_rules` always gives a red v
 exception for a failure, so `brama accept --raise` does not create such an entry.
 
 The gate takes the "suppressed" mark of a report into account only with the `reported` way. With any other
-way such findings from the report are counted neither as suppressed nor as open.
+way such findings from the report are counted neither as suppressed nor as open. This is about accepted
+suppressions: a finding with a rejected suppression is open with any way (section 4).
 
 For `rerun` both reports are filtered by `fail_on` in the same way: the first gives the open findings, the
 second gives all of them. If for some triple the second run gave fewer findings than the first, the pair of
@@ -430,7 +463,9 @@ file (`context-changed`). Which names a tool has is known to the project, not to
 
 The temporary tree is not a git repository: a tool that needs the history or `.gitignore` will not see them
 in the corpus. Examples are written before directories are attached, and an existing place is not
-overwritten: the gate writes and deletes nothing through a link. The corpus command is another matter: it
+overwritten: the gate writes and deletes nothing through a link. This also holds for a link that git tracks
+and that got into the tree in the `full` mode: an example whose place lies behind a link is a corpus error
+(B008). The corpus command is another matter: it
 works with the real directory and can write in it. Commands that install, update or clean dependencies
 do not belong in `corpus_run`.
 
@@ -465,8 +500,9 @@ error, a missing command, not a git repository). A configuration without a singl
 `brama init`, and an unknown name in `--only` are code 2 as well: an empty run is not a success. An unknown
 command or flag gives a hint in the error stream and code 2.
 
-`brama accept` runs the checks, but not the corpus and not checks of the `exit` format: there are no entries
-for them, so their result would not change the table. It changes the entries of a check only if that check's
+`brama accept` runs the checks, but not the corpus and not checks of the `exit` format: their result would
+not change the table. It does count the markers of a check of the `exit` format, because reading the files
+is enough for that. It changes the entries of a check only if that check's
 report was read. If a check gave a report error (B007) or a failure (B006), its entries stay as they were:
 missing data is not zero. With `--only <check>` both forms change only the entries of the named check. Without
 `--raise`, numbers that would have to be raised stay as they are, and the command names them.
@@ -485,7 +521,9 @@ file `.brama/exceptions.toml.lock` and reads the table again. Changes to the ent
 kept. If the entries of the same check, or `brama.toml` itself, changed while it was working, the command
 writes nothing and refuses (B013, exit code 1) with the advice to run again. If it could not get the lock,
 that is B013 as well, but the advice is different: see whether another process is running, and remove the
-lock file if not.
+lock file if not. The lock belongs to the process that created it: before writing the table and before
+removing the lock the process checks that the lock is still its own. If it is not, that is B013, and
+nothing is written.
 
 `brama accept --raise` prints every increase on a line of its own. The gate does not ask for confirmation: in
 the first stage the decision is the change to the table file itself, which is visible in the difference and in
@@ -521,7 +559,7 @@ The closed list of codes:
 | B003 | A declared rule has no example | red |
 | B004 | An expected rule did not fire on an example | red |
 | B005 | A declared rule that was not expected fired on an example | red |
-| B006 | A check failure: the tool did not finish its work (section 4) | red |
+| B006 | A check failure: the tool did not finish its work (section 4). For a check of the `exit` format, with the last lines of its output | red |
 | B007 | A check's report cannot be read, a path in it is outside the repository, or it has no run at all | red |
 | B008 | A corpus error: no example file, the place is taken, an undeclared rule in `expect`, the context cannot be assembled, an example has a suppression marker | red |
 | B009 | An error in the gate's files: the configuration or the exceptions table cannot be read, no checks at all, an unknown name in `--only`, an invalid pattern or expression, a `report` field, `{report}` not in every command of a check, a link in place of the `.brama` directory or of a file in it | no verdict, exit code 2 |
@@ -557,7 +595,7 @@ brama status — stage 1, the gate's own files are not signed
   clippy      suppressed findings: counted by markers — a file-wide marker hides new violations
               corpus: sparse, tool settings in context
     clippy::len_zero  proven (1 example)
-  tests       suppressed findings: not counted
+  tests       suppressed findings: counted by markers — a file-wide marker hides new violations
     tests     unproven by design (no example possible)
 ```
 
@@ -649,9 +687,10 @@ The closed list of kinds of change:
 | `watch-narrowed` | A pattern was removed from `watch` | weakening |
 | `watch-widened` | A pattern was added to `watch` | strengthening |
 
-The ways of counting suppressed findings by strength: `reported` and `rerun` count the findings themselves and
-are taken as equal; `markers` is weaker; `none` is the weakest. A change between `reported` and `rerun` is a
-`field-changed`.
+The ways of counting suppressed findings by strength: `rerun` is the strongest, because it counts the
+findings themselves without suppressions; `reported` is weaker, because it sees only what the tool calls a
+suppression; `markers` is weaker still; `none` is the weakest. A change between any two ways is a
+`suppressed-weaker` or a `suppressed-stronger`.
 
 A change to `expect` has no direction, because the corpus requires an exact match: going from `[]` to `[A]`
 means that a rule that had to stay silent on this file must now fire on it. If in one entry of the table
@@ -691,13 +730,14 @@ shows other people's later changes as if they were made in reverse.
 
 ## 11. The test on the test repository
 
-A separate repository with three small parts, one for each way of counting suppressed findings (D23):
+A separate repository with three small parts (D23). After decision E53 the `reported` way does not stand on
+a real tool in it: tests on the fake linter cover it.
 
 | Part | Tool | Way |
 |---|---|---|
 | Python | ruff | `rerun` |
-| JavaScript | ESLint, including the threshold rule `max-lines` | `reported` |
-| Rust | clippy and `cargo test` | `markers` and `exit` |
+| JavaScript | ESLint, including the threshold rule `max-lines` | `rerun` |
+| Rust | clippy and `cargo test` | `markers`; for the tests, the `exit` format with skip markers |
 
 Scenarios. Each starts from a clean green state.
 
@@ -743,7 +783,7 @@ Scenarios. Each starts from a clean green state.
 | 38 | Run the ESLint check through `npx` on Windows | The command is run without a shell, as on Linux |
 | 39 | A check in the gate's own format prints a finding without a file; the limit for it is zero | Red, B001; in `brama status` the rule is marked as unproven |
 | 40 | `markers_in = ["**/*.rs"]` and the files `lib.rs`, `src/lib.rs`, `src/LIB.RS`; two matches on one line; two copies of one expression; line endings of both kinds | The first two files are scanned, the third is not; two matches are two markers; copies of an expression count once; line endings have no effect |
-| 41 | Run `brama diff` on five changes: code only; a lowered limit only; a context file only; a raised limit; an unavailable base | Exit codes 0, 0, 1, 1, 2 |
+| 41 | Run `brama diff` on five changes: code only; a lowered limit only, together with a fix in the file itself; a context file only; a raised limit; an unavailable base | Exit codes 0, 0, 1, 1, 2 |
 | 42 | Create 20,000 violations and run `brama check` | The gate's own costs stay within a second; the verdict shows them as a separate number |
 | 43 | A check prints a SARIF report with an empty `runs` and exit code 0 | Red, B007 |
 | 44 | Add a file that ruff cannot parse; the rule `invalid-syntax` is in `failure_rules` | Red, B006 with the file and the line. `brama accept --raise` adds no entry. An entry for this rule made by hand is B009 |
@@ -778,6 +818,15 @@ Scenarios. Each starts from a clean green state.
 | 73 | A corpus with two attached directories; another process holds the first link | The second link is removed; the verdict has B103 with the path of the tree; the targets of both links did not change |
 | 74 | Interrupt `brama check` during a corpus with an attached directory, then run `brama status` | The report names this directory among the temporary `brama-*` directories; the gate does not delete it; the target of the link did not change |
 | 75 | `brama init` in a repository with a `.gitignore` of its own | The line with the lock file is printed; `.gitignore` did not change |
+| 76 | A tool ends with exit code 3, and the SARIF report has only a result with `kind = "pass"`. Separately, the same report with exit code 0. Separately, a `pass` result with a level of its own, `warning`, and a non-zero exit code | The first: red, B006; `brama accept` does not change the entries of this check. The second: green. The third: an ordinary finding, not a failure |
+| 77 | The `full` mode; git tracks a link to a directory outside the repository; the place of an example lies behind this link | Red, B008; no file appeared outside the tree |
+| 78 | Two `brama accept` at once; the lock of the first is removed by hand while it is working, and the second takes the lock | The first refuses with B013 and writes nothing; the lock and the entry of the second are intact; the table can be read |
+| 79 | Break a function and put a skip marker on its test; the tests check counts markers, as in the sample | Red, B002 for the file with the test. After `brama accept --raise`: green, and `brama diff` shows `limit-raised` |
+| 80 | A check of the `exit` format with `suppressed = "reported"`; separately, a table entry for it with `open = 1` | In both cases exit code 2, B009 |
+| 81 | Add to a JavaScript file the comment `/* eslint no-console: "off" */` and a call of `console.log`; the sample as it is | Red, B002 for this file |
+| 82 | A tool prints one finding of three and ends with exit code 134; the table allows three. Separately, the same tool with `exit_codes = [0, 1, 134]` | The first: red, B006; `brama accept` does not change the limits. The second: an ordinary verdict on one finding |
+| 83 | A test fails; the tests check prints forty lines | The B006 message has the last twenty lines of the output; in `--json` they are a separate field |
+| 84 | A finding in a SARIF report has a suppression with the status `rejected`; separately, `underReview`; separately, `accepted` | The first two are open findings, also when the check has no `suppressed` field. The third is suppressed |
 
 The gate checks itself as well: its repository has a `.brama` with the checks `clippy` and `cargo test`.
 
@@ -869,6 +918,12 @@ are what the prototype of steps 1–2 showed, E36–E39, of steps 3–4, and E40
 | E48 | The configuration sample: the marker expression catches every form of suppression, `watch` names the settings files in any directory. The description says plainly what expressions and the corpus do not see. The test repository takes the sample word for word | The sample missed `allow` with several rules and `expect`; a nested settings file switched a rule off unnoticed | 2026-12-27 |
 | E49 | A new kind, `limit-lowered-unchanged`: a limit fell while the file did not change — unclear effect | Findings do not vanish by themselves: a rule that was switched off looked like a strengthening in `brama diff` | 2026-12-27 |
 | E50 | The gate does not remove leftovers of earlier runs but names them; it removes each link separately and reports one that it could not remove in the verdict (B103). `brama init` prints the line for `.gitignore` and does not change the file. Closes QE11 | Deleting a directory that is not known for sure to be one's own is the class of the incident of 2026-12-27. A committed lock file would stop `brama accept` in every clone | 2026-12-27 |
+| E51 | A non-zero exit code when the report has only results with a `kind` other than `fail` and without a level of their own is a failure of the check (B006). A result with a level of its own, `warning` or `error`, stays a finding | A tool failed and named only passed rules: the verdict was green, because such a result counted as a finding of the `note` level. Found by the developer at step 8 | 2026-12-27 |
+| E52 | A check of the `exit` format can count markers (`suppressed = "markers"`); its table entry has only `suppressed`. Refines E34 and E37 | A test with a skip marker gave a green verdict and an empty `brama diff`, although the foundation names a skipped test among the things the gate catches | 2026-12-27 |
+| E53 | `rerun` is stronger than `reported`; a change between them is a weakening or a strengthening. The sample for ESLint is `rerun` with `--no-inline-config` | A settings comment in a file switched a rule off, and the tool did not report it as a suppression | 2026-12-27 |
+| E54 | The `exit_codes` field, default `[0, 1]`: another exit code, or an end by a signal, is a failure of the check, whatever the report holds. Closes QE14 | A tool crashed with code 134 after the first of three findings: the verdict was green, and `brama accept` lowered the limit from 3 to 1 | 2026-12-27 |
+| E55 | A failure of a check of the `exit` format shows the last lines of its output | The gate threw the output away and advised to run the tests again: on long tests that doubles the wait | 2026-12-27 |
+| E56 | A SARIF suppression with the status `rejected` or `underReview` does not suppress the finding | Such a finding vanished without a trace when the check did not count suppressed findings | 2026-12-27 |
 
 ## 13. Open questions
 
@@ -889,5 +944,5 @@ The recommendations and the criteria of the experiments come from the review `re
 | QE11 | Leftovers after an abnormal end | Closed by decision E50: the gate does not remove leftovers but names them in the verdict and in `brama status` |
 | QE12 | A deleted context file when another file still matches the same pattern | Scenario 50 says "B008", while section 6 requires only that at least one file matches the pattern. The test follows section 6. Decide which is right |
 | QE13 | Whether watching the names of settings files is enough | Checked by an experiment for ruff. Not for ESLint and clippy. Other ways to switch a rule off — `per-file-ignores`, the `[lints]` table, new forms of comments — are not listed. The sample marker expression does not see a `cfg_attr` whose `allow` stands on another line. All of this is to be checked and watched on a real project |
-| QE14 | A tool that crashed after a partial report | A non-zero exit code together with findings is not a failure (section 4): that is how linters report findings. A crash after an incomplete report will pass for a complete one. Not reproduced on real tools |
+| QE14 | A tool that crashed after a partial report | Closed by decision E54: an exit code outside `exit_codes` is a failure. What remains is a tool that crashes with code 1; this was not reproduced on real tools |
 | QE15 | A pattern in `watch` that no file matches | `brama status` warns only when a check has no watched files at all. A mistake in a name next to a pattern that matched stays unnoticed; so does a pattern for a file that git ignores. Whether to name such patterns on a separate line is decided after the pilot |
