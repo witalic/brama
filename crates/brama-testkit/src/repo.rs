@@ -98,6 +98,10 @@ impl TestRepo {
         repo.git(&["config", "user.name", "Test"]);
         repo.git(&["config", "user.email", "test@example.invalid"]);
         repo.git(&["config", "core.autocrlf", "false"]);
+        // Otherwise a commit leaves a process behind, and its lock comes and goes in `.git`
+        // while a test compares the files there.
+        repo.git(&["config", "maintenance.auto", "false"]);
+        repo.git(&["config", "gc.auto", "0"]);
         repo
     }
 
