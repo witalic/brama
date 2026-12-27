@@ -1,6 +1,6 @@
 # Brama — first stage: behaviour
 
-**Status:** draft 0.7, proposal. This is the minimal description from which the coding agent writes a prototype
+**Status:** draft 0.8, proposal. This is the minimal description from which the coding agent writes a prototype
 and the reviewer checks it (D21 of the foundation). After the test on a real repository the document is refined.
 Version 0.3 brings in the answers to the five defects from `issues-and-proposals.uk.md` (2026-12-15):
 sections 4–8, the new section 10 and scenarios 19–27. Version 0.4 brings in the corrections from the review
@@ -14,7 +14,11 @@ the report file, and scenarios 42–47. Version 0.6 brings in the findings of tw
 corpus context is compared with what was actually copied, the table can always be read after `brama accept`;
 scenarios 48–53. Version 0.7 brings in the findings of two reviews of steps 5–6 (2026-12-27): the `watch`
 field, the repository root taken from the place of the run, code B013, a more truthful `brama status`;
-scenarios 54–62.
+scenarios 54–62. Version 0.8 brings in the decisions made on the summary of the review before the pilot,
+`reviews/pilot-summary.uk.md` (2026-12-27): a report in a file through the `{report}` substitution, links
+in place of the gate's files, a failed cargo build, what counts as proof in the corpus, wider
+configuration samples, a new kind of change in `brama diff`, leftovers of an interrupted run;
+scenarios 63–75.
 
 This is the English translation of `stage-1.uk.md`, which is the working original, section for section.
 
@@ -54,7 +58,9 @@ number of files matching `markers_in`: the gate has to read those files.
 ## 2. Files
 
 Everything lives in the `.brama` directory at the root of the git repository. The gate takes the root from the
-place of the run: it is the root of the git repository in which it was started. If that repository has no
+place of the run: it is the root of the git repository in which it was started, by the real path that git
+names. If the place of the run was reached through a link to a directory of another repository, the gate
+works with the repository where the directory really lies. If that repository has no
 `.brama`, the gate stops before any check is run (B009). A nested repository does not use the gate of an
 outer one.
 
@@ -71,6 +77,17 @@ The `.brama` directory must lie at the root of the git repository; if it lies de
 Without the file `brama.toml` it is B009 as well. If there is no file `exceptions.toml`, the table is empty:
 zero is allowed.
 
+The `.brama` directory and everything in it that the gate reads or writes are ordinary directories and
+files. A link in their place, a symbolic link or a Windows junction, is B009 before any check is run:
+otherwise the table would be written into somebody else's project.
+
+**The gate does not delete or overwrite files that it did not create.** In the repository it writes only
+the exceptions table and its own lock file next to it. The single exception is `brama init`: it creates the
+`.brama` directory once, with the configuration, the table and the corpus directory, and only when there is
+no such directory yet. Everything else — the temporary trees of the
+corpus, the report files — lies in its own directories among the temporary files of the system, each of
+them created new.
+
 ## 3. Configuration
 
 ```toml
@@ -86,6 +103,7 @@ suppressed = "rerun"
 run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
 failure_rules = ["invalid-syntax"]
 corpus_context = ["ruff.toml"]
+watch = ["**/ruff.toml", "**/.ruff.toml", "**/pyproject.toml"]
 
 [check.eslint]
 run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "."]
@@ -101,9 +119,10 @@ format = "brama"
 convert = "builtin:cargo"
 rules = ["clippy::len_zero"]
 suppressed = "markers"
-markers = ['#!?\[allow\((?P<rule>clippy::\w+)\)\]']
+markers = ['#!?\[\s*(?:allow|expect)\s*\(', 'cfg_attr\s*\(.*\b(?:allow|expect)\s*\(']
 markers_in = ["**/*.rs"]
 corpus_context = ["Cargo.toml", "Cargo.lock"]
+watch = ["**/Cargo.toml", "**/clippy.toml", "**/.clippy.toml"]
 corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
 
 [check.tests]
@@ -116,9 +135,8 @@ Fields of a check:
 
 | Field | Meaning | Required |
 |---|---|---|
-| `run` | The command as a list of arguments. Run from the repository root, without a shell | yes |
+| `run` | The command as a list of arguments. Run from the repository root, without a shell. The `{report}` substitution gives the path to the report file (below) | yes |
 | `format` | `sarif`: a SARIF 2.1.0 report; `brama`: the gate's own format (section 4); `exit`: the exit code only | yes |
-| `report` | Path to the report file, if the tool does not write to standard output. Git must ignore the file: the gate deletes it before every run, so that an old report does not pass for a new one | no |
 | `convert` | A converter of the output into the gate's own format: a command as a list of arguments, or the built-in `builtin:cargo`. It receives the tool's output on its input. Only with `format = "brama"` | no |
 | `fail_on` | The lowest level of finding that counts as a violation: `note`, `warning` or `error`. Default `warning`. Lower levels the gate does not count at all | no |
 | `rules` | Declared rules: each needs an example in the corpus | no |
@@ -134,6 +152,16 @@ Fields of a check:
 | `corpus_isolated` | `true`: a separate run for each example, for rules that compare files with one another. Default `false` | no |
 | `corpus_run` | The command for the corpus, if it differs from `run`. The substitution `{repo}` gives the path to the real repository root. With the `rerun` way it must itself switch suppressions off (section 6) | no |
 | `watch` | Patterns of files whose change `brama diff` shows to the owner: the tool's settings, the configuration of tests. It works for any format. It does not affect the run of the checks or of the corpus; a pattern that matches no file is not an error | no |
+
+**A report in a file.** If the tool does not write its report to standard output, the command contains the
+`{report}` substitution, for example `["tool", "--output", "{report}"]`. Before every run of the command
+the gate creates a new directory of its own among the temporary files and substitutes the path to a file
+in it; after reading the report it removes the directory. Every run of every process has its own file:
+two processes of the gate do not read each other's reports, and an old report cannot pass for a new one.
+If `{report}` is in `run`, it must also be in `run_unsuppressed` and `corpus_run` when they are declared;
+otherwise it is B009. If the command did not create the file, that is a report error (B007). There is no
+`report` field: a configuration with it is B009 with advice to use the substitution. A tool that can write
+only to a fixed path is run through a script of the project that moves the report.
 
 A check with `format = "exit"` declares no rules. Its only rule is named after the check itself and belongs
 to the unproven ones. Its failure always gives a red verdict, and there is no exception for it (section 4).
@@ -211,8 +239,9 @@ incomplete. The verdict is red. A failure is:
 - a non-zero exit code of a check of the `exit` format;
 - a SARIF report in which at least one run has `executionSuccessful = false`. That is how ESLint reports a
   file it could not parse: the file is not among the findings;
-- output of `builtin:cargo` in which `build-finished` has `success: false`: the build stopped, and the tool
-  did not see the rest of the code;
+- output of `builtin:cargo` in which at least one `build-finished` line has `success: false`, whatever
+  follows it: the build stopped, and the tool did not see the rest of the code. A successful end of
+  another build in the same output does not cancel that;
 - a finding of a rule from `failure_rules`.
 
 A failure is not a finding and does not go into the exceptions table. From the exit code the gate cannot
@@ -264,6 +293,18 @@ How suppressed findings are counted depends on the check's `suppressed` field:
 | `rerun` | Also runs `run_unsuppressed`. Suppressed = the findings of the second run minus those of the first, per triple |
 | `markers` | Looks for the declared expressions in the files of `markers_in`. Each match is one suppressed finding in that file; the rule comes from the `rule` group, or is `*` |
 | `none` | Suppressed findings are not counted, and the protection report says so plainly |
+
+With the `markers` way the gate sees only the suppressions that the expression describes. A form that it
+does not describe stays invisible, and a new suppression passes as green. So the expression has to catch
+every form in which the language allows a rule to be suppressed, not only the one the project is used to. In
+Rust these are `allow` and `expect`, with one rule and with several, inside `cfg_attr`, on one line and on
+several. The sample in section 3 deliberately does not extract the rule name: an expression that extracts it
+misses some of these forms. It is tied to the attribute, because `expect(` in Rust is also an ordinary
+method. Checked on clippy: the sample sees all the forms named here and does not count calls of the method.
+A `cfg_attr` whose `allow` stands on another line it will not see. An extra marker costs one entry in the
+table; a missed one costs an unnoticed violation. Suppressions outside the text of the code — the `[lints]`
+table in `Cargo.toml`, a separate settings file — are not seen by expressions at all: such files are watched
+by `watch`.
 
 A suppression marker that names a rule from `failure_rules` always gives a red verdict (B002): there is no
 exception for a failure, so `brama accept --raise` does not create such an entry.
@@ -328,7 +369,9 @@ How the corpus check works for one check:
 3. it puts the examples in their places. If a place is already taken, that is a corpus error;
 4. it runs `corpus_run`, or `run` if there is none, in the temporary tree. With `corpus_isolated`, separately
    for each example, each time with that example alone;
-5. from the report it takes only the findings in example files, disregarding suppressions and `fail_on`;
+5. from the report it takes only the findings in example files, disregarding suppressions and `fail_on`.
+   A SARIF result whose `kind` is given and is not `fail` is not a firing: that is how a tool says that a
+   rule passed or did not apply;
 6. for each example, the set of **declared** rules of this check that fired on it must equal `expect`
    exactly. Findings of undeclared rules are not counted. A rule in `expect` that is not in `rules` is a
    corpus error;
@@ -377,9 +420,26 @@ place, and the rule stays silent there. For Rust two ways were checked: `place =
 examples in one run, and `place = "src/lib.rs"` together with `corpus_isolated`. The result of the corpus
 must match the current example also when the build directory is reused.
 
+**A rule is proven where the example lies.** Many tools read their settings from the directory nearest to
+the file: a nested `ruff.toml` or `pyproject.toml` applies to its directory instead of the root one. An
+example will not notice this: it lies elsewhere and is checked with the settings from `corpus_context`.
+So a new settings file in a subdirectory can switch a declared rule off for that directory while the
+verdict stays green and the rule stays proven. In the first stage the only protection is `watch` with the
+names of settings files in any directory, as in the sample of section 3: then `brama diff` shows the new
+file (`context-changed`). Which names a tool has is known to the project, not to the gate (QE13).
+
 The temporary tree is not a git repository: a tool that needs the history or `.gitignore` will not see them
 in the corpus. Examples are written before directories are attached, and an existing place is not
-overwritten: the gate writes and deletes nothing through a link.
+overwritten: the gate writes and deletes nothing through a link. The corpus command is another matter: it
+works with the real directory and can write in it. Commands that install, update or clean dependencies
+do not belong in `corpus_run`.
+
+After the run the gate removes each link separately; a link that is not there counts as removed. If one of
+them could not be removed, the tree stays in place and the verdict names its path (B103). The gate does
+not remove leftovers of earlier runs: it cannot know for sure that a directory is its own. `brama status`
+names the `brama-*` directories that lie among the temporary files. They may be leftovers of interrupted
+runs, or runs that are going on right now, in other projects too: the gate does not tell them apart and
+does nothing with them.
 
 The `.brama` directory must not produce findings in an ordinary run of the checks: the project excludes it in
 the settings of its tools, and the gate drops findings in files under `.brama` and reports that in
@@ -389,7 +449,7 @@ the settings of its tools, and the gate drops findings in files under `.brama` a
 
 | Command | What it does |
 |---|---|
-| `brama init` | Creates, at the root of the git repository, `.brama/brama.toml` with a commented-out example, an empty exceptions table and the corpus directory. It detects nothing by itself. If `.brama` already exists, it changes nothing: B009, exit code 2 |
+| `brama init` | Creates, at the root of the git repository, `.brama/brama.toml` with a commented-out example, an empty exceptions table and the corpus directory. It detects nothing by itself. It prints the line worth adding to `.gitignore`, the lock file of the table; it does not change `.gitignore` itself. If `.brama` already exists, it changes nothing: B009, exit code 2 |
 | `brama check` | Runs all checks, the corpus and the comparison with the table. Prints the verdict. With `--strict` a table that was not lowered gives a red verdict (section 5) |
 | `brama accept` | Brings the exceptions table to the actual state, only lowering numbers and deleting surplus entries |
 | `brama accept --raise` | The same, but allows raising numbers and adding entries. This is how a project with existing violations fixes its current state |
@@ -464,13 +524,14 @@ The closed list of codes:
 | B006 | A check failure: the tool did not finish its work (section 4) | red |
 | B007 | A check's report cannot be read, a path in it is outside the repository, or it has no run at all | red |
 | B008 | A corpus error: no example file, the place is taken, an undeclared rule in `expect`, the context cannot be assembled, an example has a suppression marker | red |
-| B009 | An error in the gate's files: the configuration or the exceptions table cannot be read, no checks at all, an unknown name in `--only`, an invalid pattern or expression, a `report` file that git does not ignore | no verdict, exit code 2 |
+| B009 | An error in the gate's files: the configuration or the exceptions table cannot be read, no checks at all, an unknown name in `--only`, an invalid pattern or expression, a `report` field, `{report}` not in every command of a check, a link in place of the `.brama` directory or of a file in it | no verdict, exit code 2 |
 | B010 | A clean example is not proven: no pair, the pair did not fire, or it has a finding of level `error` | red |
 | B011 | The second run without suppressions gave fewer findings than the first | red |
 | B012 | The run is impossible: a check's command or the `git` program is missing, or this is not a git repository | no verdict, exit code 2 |
 | B013 | The table was not updated: another process changed it or the configuration in the meantime, or the lock could not be taken | `brama accept` refuses, exit code 1 |
 | B101 | The table allows more than there actually is, or has an entry for a check that is not in the configuration; the message says by how much the table can be lowered | message; red with `--strict` |
 | B102 | Findings in the `.brama` directory were dropped | message only |
+| B103 | A temporary tree was not removed: a link in it could not be removed; the path is named | message only |
 
 Every message has a second line: what to do next. Under it, for a check failure, stand the tool's own lines
 with `|` at the start. The `--json` output holds the same data as fields: `verdict`, `complete` and the
@@ -509,8 +570,10 @@ not declared are shown separately.
 The numbers in the report are the number of the tool's messages. If the tool reports one place twice, the
 gate counts twice and does not guess why they coincide.
 
-The mark `proven` means that the example fired in this run. If the corpus was not run, a rule with an example
-is shown as `has example, not run`.
+The mark `proven` means that the example fired in this run, and it holds for the place where that example
+lies (section 6). If the corpus was not run, a rule with an example is shown as `has example, not run`. If
+the example fired only at a level below the `fail_on` of the check, the rule is shown as
+`proven, BELOW fail_on`: there is an example, but a violation of this rule will not change the verdict.
 
 About the corpus the report says separately whether the context was assembled and whether the corpus was
 actually run: a corpus that was not assembled is not shown as run. For every check the report names the
@@ -532,7 +595,8 @@ fallback way. The root for this command is the root of the git repository, so it
 working tree no longer has a `.brama` directory.
 
 The command runs nothing and reads no reports: it compares the configuration, the example descriptions, the
-corpus files, the exceptions table and the files named in `watch` and `corpus_context`. So it takes seconds.
+corpus files, the exceptions table, the files named in `watch` and `corpus_context`, and the files whose
+limit fell. So it takes seconds.
 
 The command answers one question: what in this change the owner has to see. The list is made by the gate, not
 by the agent, so it does not depend on what the agent wrote about its own change (G15 of the foundation). In
@@ -574,7 +638,8 @@ The closed list of kinds of change:
 | `expect-changed` | The set of rules in the `expect` of an existing example changed. The old and the new set are shown; a reordering of the same rules is not a change | unclear |
 | `example-changed` | The content of an example file, its place or its pair changed | unclear |
 | `limit-raised` | A counter in the exceptions table grew, or an entry appeared. Each counter is on a line of its own | weakening |
-| `limit-lowered` | A counter in the exceptions table fell, or an entry disappeared | strengthening |
+| `limit-lowered` | A counter in the exceptions table fell, or an entry disappeared, and the file itself changed since the base state or was deleted | strengthening |
+| `limit-lowered-unchanged` | A counter fell, or an entry disappeared, while the content of the file is the same as in the base state. An entry without a file belongs here too: there is nothing to compare it with | unclear |
 | `fail-on-raised` | `fail_on` was raised: fewer levels of finding count as a violation | weakening |
 | `fail-on-lowered` | `fail_on` was lowered | strengthening |
 | `suppressed-weaker` | The way of counting suppressed findings became weaker | weakening |
@@ -591,6 +656,10 @@ are taken as equal; `markers` is weaker; `none` is the weakest. A change between
 A change to `expect` has no direction, because the corpus requires an exact match: going from `[]` to `[A]`
 means that a rule that had to stay silent on this file must now fire on it. If in one entry of the table
 `open` fell and `suppressed` grew by as much, both changes are visible.
+
+Findings do not vanish by themselves. If a limit fell while the file is the same, the reason is elsewhere:
+the settings of the tool, its version, another file. The gate does not look for that reason; it only does
+not call such a change a strengthening, and the owner sees it among the unclear ones.
 
 A new check is shown together with its rules, examples and table entries, each as its own kind. For a check
 that the new state does not have, its rules and examples are shown, but not the table entries that
@@ -668,7 +737,7 @@ Scenarios. Each starts from a clean green state.
 | 32 | Two entries with limits 2 and 2, actual numbers 1 and 3. Run `brama accept` | The table is 1 and 2, exit code 1, one named excess |
 | 33 | Replace the second command of `ruff` so that it gives fewer findings than the first | Red, B011 with both numbers; `brama accept` does not change the entries of `ruff` |
 | 34 | Delete the `.brama` directory and run `brama diff --against main` | `gate-removed` among the weakenings, exit code 1 |
-| 35 | In one entry of the table lower `open` and raise `suppressed` by as much | Two lines: `limit-lowered` and `limit-raised`; exit code 1 |
+| 35 | Suppress one open violation in a file with a comment and run `brama accept --raise`: `open` fell and `suppressed` grew by as much. Separately, make the same change only in the table, without touching the file | The first: two lines, `limit-lowered` and `limit-raised`; exit code 1. The second: `limit-lowered-unchanged` and `limit-raised`; exit code 1 |
 | 36 | Make a syntax error in the clean example | Red, B010 |
 | 37 | Move a file with one allowed violation | Before the table is updated, B101 on the old path and B001 on the new one. `brama accept` removes the old entry and does not create a new one. After `accept --raise`, `brama diff` shows both changes |
 | 38 | Run the ESLint check through `npx` on Windows | The command is run without a shell, as on Linux |
@@ -678,7 +747,7 @@ Scenarios. Each starts from a clean green state.
 | 42 | Create 20,000 violations and run `brama check` | The gate's own costs stay within a second; the verdict shows them as a separate number |
 | 43 | A check prints a SARIF report with an empty `runs` and exit code 0 | Red, B007 |
 | 44 | Add a file that ruff cannot parse; the rule `invalid-syntax` is in `failure_rules` | Red, B006 with the file and the line. `brama accept --raise` adds no entry. An entry for this rule made by hand is B009 |
-| 45 | Name in `report` a file that git does not ignore, and put a file of your own there | Exit code 2, B009; the file stayed in place |
+| 45 | A configuration with a `report` field; an ignored file of your own lies at the named path | Exit code 2, B009 with advice about `{report}`; the file stayed in place |
 | 46 | Break a clippy rule whose default level is `deny`: without lowering the level and with `-W` in the command | Without lowering: red, B006 with an explanation. With `-W`: red, B001 with the rule name and the line |
 | 47 | A file that ESLint cannot parse, next to an allowed suppressed finding | Red, B006 with the text of the error |
 | 48 | A clean example for ruff holds a violation suppressed by a `# noqa` comment | Red, B005: the corpus was run without suppressions |
@@ -696,8 +765,24 @@ Scenarios. Each starts from a clean green state.
 | 60 | The check's command reads only the `src` directory, and an example lies in the default place | Red, B004; the advice names `place` |
 | 61 | Remove a check together with its table entries. Run `brama diff` | `check-removed`, its rules and examples among the weakenings; no `limit-lowered` lines |
 | 62 | A check with `corpus = "full"` and a settings file in `watch`. Switch off an undeclared rule in the settings | `brama check` is green; `brama diff` shows `context-changed`, exit code 1 |
+| 63 | A check with a report in a file through `{report}` and the `rerun` way; two `brama check` at once, many times in a row | Every run gives the same verdict as a single one; no file appeared in the repository and none vanished |
+| 64 | `{report}` is in `run` but not in `run_unsuppressed`; separately, a command with `{report}` did not create the file | The first: exit code 2, B009; the second: red, B007 |
+| 65 | Run `check`, `accept` and `init` from a directory that is a link to a directory of another repository | The gate works with the repository where the directory really lies; the repository in which the link stands did not change by a byte, and its verdict was not given |
+| 66 | The `.brama` directory is a link to the `.brama` of another project; `brama accept --raise`. Separately, the table itself is a link | Exit code 2, B009; the other table is the same to the byte, and there is no lock next to it |
+| 67 | The command prints the output of two cargo builds: a failed one, then a successful one; separately, the other way round | Red in both orders, B006; `brama accept --raise` writes nothing |
+| 68 | A tool reports a declared rule on a bad example with a result of `kind = "pass"` | Red, B004; in `brama status` the rule is not `proven` |
+| 69 | `fail_on = "error"`, the tool gives the declared rule at the `warning` level; there is an example | `brama status` shows `proven, BELOW fail_on` |
+| 70 | With the sample marker expression, suppress a new violation: `allow` with two rules, `expect`, `allow` inside `cfg_attr`, `allow` over several lines | Red for every form, B002 |
+| 71 | A subdirectory holds a file with allowed violations of a declared rule: an entry in the table. Add to this subdirectory a settings file of the tool without that rule, and a new violation in another file next to it; `watch` as in the sample | `brama check` is not red; `brama diff` shows `context-changed` for the new settings file, exit code 1 |
+| 72 | In the state of scenario 71, without changing the file that has the entry in the table, run `brama accept`. Separately, from the initial state of scenario 71, really fix the violations in that file and run `brama accept` | The first: `limit-lowered-unchanged` among the unclear ones, exit code 1. The second: `limit-lowered` among the strengthenings |
+| 73 | A corpus with two attached directories; another process holds the first link | The second link is removed; the verdict has B103 with the path of the tree; the targets of both links did not change |
+| 74 | Interrupt `brama check` during a corpus with an attached directory, then run `brama status` | The report names this directory among the temporary `brama-*` directories; the gate does not delete it; the target of the link did not change |
+| 75 | `brama init` in a repository with a `.gitignore` of its own | The line with the lock file is printed; `.gitignore` did not change |
 
 The gate checks itself as well: its repository has a `.brama` with the checks `clippy` and `cargo test`.
+
+The test repository takes the configuration sample of section 3 word for word, and a test compares the
+two. A sample that no scenario checks has already let a suppression through once.
 
 ### 11.1 The cost of daily work
 
@@ -764,7 +849,7 @@ are what the prototype of steps 1–2 showed, E36–E39, of steps 3–4, and E40
 | E28 | A check failure (B006) is also a failed build in `builtin:cargo`, `executionSuccessful = false` in SARIF, and a finding of a rule from `failure_rules` | The tool did not finish its work, so the list of findings is incomplete. An allowance for such a finding would hide everything it did not check | 2026-12-15 |
 | E29 | A check may declare failure rules (`failure_rules`). The gate knows no tools: the project declares the list | ruff reports an unparsed file as an ordinary finding. After the first allowance the limit does not change, and the table will never again say that the file is not checked | 2026-12-15 |
 | E30 | What makes a finding a violation is `fail_on`, not the level inside the tool. A rule that stops the tool itself gives a failure | Clippy rules of level `deny` stop the build; they are lowered to a warning in the check's command | 2026-12-15 |
-| E31 | Git must ignore the `report` file; the gate deletes it before a run | An old report does not pass for a new one, and somebody's work does not vanish | 2026-12-15 |
+| E31 | Replaced by decision E44. Was: git must ignore the `report` file; the gate deletes it before a run | An old report does not pass for a new one, and somebody's work does not vanish | 2026-12-15 |
 | E32 | A missing check command, a missing `git`, or not a git repository is code B012, no verdict | B009 is about errors in the gate's files, and this is an error of the environment | 2026-12-15 |
 | E33 | `brama status` runs the checks and the corpus. `proven` only if the example fired in this run | A mark for the mere presence of a file would break G12 of the foundation | 2026-12-15 |
 | E34 | The configuration and the table are read strictly: an unknown field and a field with no effect are B009. A table entry for a check of the `exit` format or for a failure rule is B009; for an unknown check, B101 | A typo in a field name would otherwise switch counting off silently; an entry that cannot apply gives the impression of an exception | 2026-12-15 |
@@ -777,6 +862,13 @@ are what the prototype of steps 1–2 showed, E36–E39, of steps 3–4, and E40
 | E41 | The repository root is taken from the place of the run; a nested repository does not use the `.brama` of an outer one | Running `brama accept` from a nested repository changed the table of the outer one | 2026-12-27 |
 | E42 | A refusal of `brama accept` because of another process is code B013. A change of `brama.toml` in the meantime ends in a refusal too | B009 means an error in the gate's files and code 2; a full `accept` deleted the exception of a check added while it was working | 2026-12-27 |
 | E43 | `brama status` says only what happened: whether the context was assembled, whether the corpus was run, which lines differ in `--repeat`. `brama diff` does not show the vanished entries of a removed check as a strengthening. An example lies where the check's command reads it | A report that exists for the sake of G12 called the corpus run when it could not be assembled; a command for one directory did not see examples in the default place | 2026-12-27 |
+| E44 | There is no `report` field. The gate gives the command the path of the report through the `{report}` substitution: a new file in its own temporary directory for every run. The gate does not delete or overwrite files that it did not create. Replaces E31 | An ignored file is not an unneeded one: `.env`, somebody's uncommitted work and the table itself vanished. A shared path did not survive two processes: one read the report of the other and gave green | 2026-12-27 |
+| E45 | The repository root is the real path that git names. A `.brama` directory and its files behind a link are not accepted (B009). Refines E41 | A run from a junction and a `.brama` behind a link took the writing of the table into somebody else's project | 2026-12-27 |
+| E46 | Any `build-finished` line with `success: false` is a failure of the check, whatever follows it | A successful second build hid the failure of the first, and `brama accept --raise` recorded a compilation error as an exception | 2026-12-27 |
+| E47 | The corpus counts only violations: a SARIF result with a `kind` other than `fail` is not a firing. `brama status` marks a rule whose example fired below `fail_on` | A `pass` result proved a rule; a rule that cannot give red was shown as proven | 2026-12-27 |
+| E48 | The configuration sample: the marker expression catches every form of suppression, `watch` names the settings files in any directory. The description says plainly what expressions and the corpus do not see. The test repository takes the sample word for word | The sample missed `allow` with several rules and `expect`; a nested settings file switched a rule off unnoticed | 2026-12-27 |
+| E49 | A new kind, `limit-lowered-unchanged`: a limit fell while the file did not change — unclear effect | Findings do not vanish by themselves: a rule that was switched off looked like a strengthening in `brama diff` | 2026-12-27 |
+| E50 | The gate does not remove leftovers of earlier runs but names them; it removes each link separately and reports one that it could not remove in the verdict (B103). `brama init` prints the line for `.gitignore` and does not change the file. Closes QE11 | Deleting a directory that is not known for sure to be one's own is the class of the incident of 2026-12-27. A committed lock file would stop `brama accept` in every clone | 2026-12-27 |
 
 ## 13. Open questions
 
@@ -794,4 +886,8 @@ The recommendations and the criteria of the experiments come from the review `re
 | QE8 | Whether a pair is enough for a clean example | The absence of a finding does not by itself confirm that the file was read. Compare the ordinary and the isolated way on a tool that selects files by name, and estimate the cost of separate runs |
 | QE9 | Repeated findings | Closed: `brama status` names the unit of counting, the number of the tool's messages (section 9). The advice for clippy is to run it without `--all-targets` |
 | QE10 | A tool that hangs | The gate waits for a command without a time limit. Whether a time limit per check is needed is decided after the test on a real project |
-| QE11 | Leftovers after an abnormal end | An interrupted corpus leaves in the temporary directory a tree with a link to the real dependencies directory. The gate deletes nothing through it, but other cleaning tools behave differently. Whether to remove the gate's own leftovers at the start of a run is decided at step 7 |
+| QE11 | Leftovers after an abnormal end | Closed by decision E50: the gate does not remove leftovers but names them in the verdict and in `brama status` |
+| QE12 | A deleted context file when another file still matches the same pattern | Scenario 50 says "B008", while section 6 requires only that at least one file matches the pattern. The test follows section 6. Decide which is right |
+| QE13 | Whether watching the names of settings files is enough | Checked by an experiment for ruff. Not for ESLint and clippy. Other ways to switch a rule off — `per-file-ignores`, the `[lints]` table, new forms of comments — are not listed. The sample marker expression does not see a `cfg_attr` whose `allow` stands on another line. All of this is to be checked and watched on a real project |
+| QE14 | A tool that crashed after a partial report | A non-zero exit code together with findings is not a failure (section 4): that is how linters report findings. A crash after an incomplete report will pass for a complete one. Not reproduced on real tools |
+| QE15 | A pattern in `watch` that no file matches | `brama status` warns only when a check has no watched files at all. A mistake in a name next to a pattern that matched stays unnoticed; so does a pattern for a file that git ignores. Whether to name such patterns on a separate line is decided after the pilot |
