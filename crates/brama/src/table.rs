@@ -12,7 +12,7 @@ use std::fmt::{self, Write as _};
 use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
-use crate::config::{Config, Format, TextError, line_of, parse_toml};
+use crate::config::{Config, Format, Suppressed, TextError, line_of, parse_toml};
 use crate::finding::Finding;
 use crate::repo::{CONFIG, TABLE};
 use crate::report::{Code, Message};
@@ -103,18 +103,25 @@ impl Table {
         Ok(Self { limits, lines })
     }
 
-    /// There is no exception for a failure, so an entry that looks like one is an error.
+    /// There is no exception for a failure, so an entry that looks like one is an error. A
+    /// check with `format = "exit"` can only have entries for the marks that it counts.
     ///
     /// # Errors
     ///
-    /// Names the entry for a check with `format = "exit"` or for a failure rule.
+    /// Names the entry.
     pub fn suits(&self, config: &Config) -> Result<(), TextError> {
-        for key in self.limits.keys() {
+        for (key, limit) in &self.limits {
             let Some(check) = config.checks.get(&key.check) else {
                 continue;
             };
-            let reason = if check.format == Format::Exit {
+            let by_marks = check.suppressed == Suppressed::Markers;
+            let reason = if check.format == Format::Exit && !by_marks {
                 format!("check `{}` has format = \"exit\"", key.check)
+            } else if check.format == Format::Exit && limit.open > 0 {
+                format!(
+                    "check `{}` has format = \"exit\", so its entry has only `suppressed`",
+                    key.check
+                )
             } else if check.failure_rules.contains(&key.rule) {
                 format!(
                     "rule `{}` is in `failure_rules` of check `{}`",
@@ -150,7 +157,7 @@ impl Table {
     ///
     /// What is wrong with the table.
     pub fn checked_text(&self, config: &Config) -> Result<String, TextError> {
-        let text = self.text();
+        let text = self.text(config);
         let table = Self::parse(&text)?;
         table.suits(config)?;
         if table.limits == self.limits {
@@ -240,9 +247,10 @@ impl Table {
         }
     }
 
-    /// The text of the file, in the order of the entries.
+    /// The text of the file, in the order of the entries. A check with only an exit code has
+    /// no open findings, and its entries do not speak of them.
     #[must_use]
-    pub fn text(&self) -> String {
+    pub fn text(&self, config: &Config) -> String {
         let quoted = |text: &str| toml::Value::from(text).to_string();
         let mut out = String::from(HEADER);
         for (key, limit) in &self.limits {
@@ -255,11 +263,11 @@ impl Table {
             if let Some(file) = &key.file {
                 let _ = writeln!(out, "file = {}", quoted(file));
             }
-            let _ = writeln!(
-                out,
-                "open = {}\nsuppressed = {}",
-                limit.open, limit.suppressed
-            );
+            let check = config.checks.get(&key.check);
+            if limit.open > 0 || check.is_none_or(|check| check.format != Format::Exit) {
+                let _ = writeln!(out, "open = {}", limit.open);
+            }
+            let _ = writeln!(out, "suppressed = {}", limit.suppressed);
         }
         out
     }
@@ -668,15 +676,29 @@ failure_rules = ['broken']
 [check.tests]
 run = ['x']
 format = 'exit'
+[check.marks]
+run = ['x']
+format = 'exit'
+suppressed = 'markers'
+markers = ['x']
+markers_in = ['*']
 ",
         )
         .unwrap();
         let good = ("lint", "A", 1, 0);
         assert!(table(&[good]).checked_text(&config).is_ok());
+        let marks = table(&[("marks", "*", 0, 2)]).checked_text(&config);
+        assert!(
+            marks
+                .unwrap()
+                .ends_with("rule = \"*\"\nfile = \"a.py\"\nsuppressed = 2\n")
+        );
         for (bad, part) in [
             (("lint", "broken", 1, 0), "`failure_rules`"),
             (("lint", "broken", 0, 1), "`failure_rules`"),
             (("tests", "tests", 1, 0), "format = \"exit\""),
+            (("tests", "*", 0, 1), "format = \"exit\""),
+            (("marks", "*", 1, 1), "only `suppressed`"),
         ] {
             let error = table(&[good, bad]).checked_text(&config).unwrap_err();
             assert!(error.text.contains(part), "{bad:?}: {}", error.text);
@@ -703,7 +725,8 @@ format = 'exit'
                 },
             );
         }
-        let text = table.text();
+        let config = Config::default();
+        let text = table.text(&config);
         assert_eq!(Table::parse(&text).unwrap().limits, table.limits, "{text}");
         assert!(
             text.ends_with(
@@ -711,7 +734,7 @@ format = 'exit'
             ),
             "{text}"
         );
-        assert_eq!(Table::default().text(), HEADER);
+        assert_eq!(Table::default().text(&config), HEADER);
     }
 
     #[test]

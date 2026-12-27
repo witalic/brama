@@ -51,10 +51,20 @@ impl fmt::Display for Exit {
     }
 }
 
+/// What to do with the errors that a program prints. Where there is a report, the advice of
+/// the gate says how to see them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Errors {
+    Keep,
+    Drop,
+}
+
 #[derive(Debug)]
 pub struct Finished {
     pub exit: Exit,
     pub output: Vec<u8>,
+    /// Empty unless the caller has asked for it.
+    pub errors: Vec<u8>,
     pub time: Duration,
 }
 
@@ -88,13 +98,12 @@ impl Program {
         }
     }
 
-    /// Runs the program in `folder` and waits for it. The errors that the program prints
-    /// are not kept: the advice of the gate says how to see them.
+    /// Runs the program in `folder` and waits for it.
     ///
     /// # Errors
     ///
     /// The system refuses to start the program.
-    pub fn run(&self, folder: &Path, input: Option<&[u8]>) -> io::Result<Finished> {
+    pub fn run(&self, folder: &Path, input: Option<&[u8]>, errors: Errors) -> io::Result<Finished> {
         let start = Instant::now();
         let mut child = Command::new(&self.path)
             .args(&self.args)
@@ -105,7 +114,10 @@ impl Program {
                 Stdio::null()
             })
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(match errors {
+                Errors::Keep => Stdio::piped(),
+                Errors::Drop => Stdio::null(),
+            })
             .spawn()?;
         let pipe = child.stdin.take();
         let output = thread::scope(|scope| {
@@ -118,6 +130,7 @@ impl Program {
         Ok(Finished {
             exit: output.status.into(),
             output: output.stdout,
+            errors: output.stderr,
             time: start.elapsed(),
         })
     }
@@ -194,14 +207,18 @@ mod tests {
     fn runs_and_reports() {
         let here = env::current_dir().unwrap();
         let version = Program::find(&command(&["git", "version"]), &here).unwrap();
-        let done = version.run(&here, None).unwrap();
+        let done = version.run(&here, None, Errors::Keep).unwrap();
         assert!(done.exit.success());
         assert!(done.output.starts_with(b"git version"));
         let bad = Program::find(&command(&["git", "no-such-command"]), &here).unwrap();
-        assert_eq!(bad.run(&here, None).unwrap().exit, Exit::Code(1));
+        let done = bad.run(&here, None, Errors::Keep).unwrap();
+        assert_eq!(done.exit, Exit::Code(1));
+        assert!(done.output.is_empty() && !done.errors.is_empty());
+        let done = bad.run(&here, None, Errors::Drop).unwrap();
+        assert!(done.errors.is_empty());
         let input = b"text\n".repeat(100_000);
         let hash = Program::find(&command(&["git", "hash-object", "--stdin"]), &here).unwrap();
-        let done = hash.run(&here, Some(&input)).unwrap();
+        let done = hash.run(&here, Some(&input), Errors::Drop).unwrap();
         assert_eq!(done.output.trim_ascii().len(), 40);
     }
 

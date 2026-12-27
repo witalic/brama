@@ -413,7 +413,7 @@ fn scenario_68_a_rule_that_only_passed() {
 
 /// The same results in the check itself. The tool failed, and none of them says why.
 #[test]
-fn a_failed_tool_that_names_only_passed_rules() {
+fn scenario_76_a_failed_tool_that_names_only_passed_rules() {
     let run = |mark: &str, args: &[&str]| {
         let args = [args, &["src"]].concat();
         let check = gate::check(BRAMA, "lint", &args, "format = 'sarif'");
@@ -442,10 +442,12 @@ fn a_failed_tool_that_names_only_passed_rules() {
         run(mark, &args).brama(&["check"]).has(0, &["GREEN"]);
     }
     // A result with the level of a finding is counted, and so it explains the exit code.
-    run("@bad(R,warning)", &["--kind", "review"])
-        .brama(&["check"])
-        .has(1, &["B001 src/app.txt:1  R  open findings: 1, allowed: 0"])
-        .lacks("B006");
+    for kind in ["pass", "review"] {
+        run("@bad(R,warning)", &["--kind", kind, "--exit-code", "1"])
+            .brama(&["check"])
+            .has(1, &["B001 src/app.txt:1  R  open findings: 1, allowed: 0"])
+            .lacks("B006");
+    }
 }
 
 #[test]
@@ -527,7 +529,7 @@ impl Held {
     #[cfg(unix)]
     fn new(link: &Path) -> Self {
         let folder = link.parent().unwrap().to_owned();
-        set_mode(&folder, 0o555);
+        set_mode(&folder, 0o555).unwrap();
         Self { folder }
     }
 
@@ -540,15 +542,16 @@ impl Held {
 #[cfg(unix)]
 impl Drop for Held {
     fn drop(&mut self) {
-        set_mode(&self.folder, 0o755);
+        // The folder is gone if the gate could remove it in spite of everything.
+        let _ = set_mode(&self.folder, 0o755);
     }
 }
 
 #[cfg(unix)]
-fn set_mode(folder: &Path, mode: u32) {
+fn set_mode(folder: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode))
 }
 
 #[test]
@@ -564,8 +567,9 @@ fn scenario_73_a_link_that_cannot_be_removed() {
     let held = Held::new(&tree.join("one/deps"));
     if !Held::holds(&tree.join("one/deps")) {
         skip(test, "this user may write in every folder");
+        drop(held);
         repo.write("go", "");
-        let _ = run.finish();
+        run.finish().has(0, &["GREEN"]);
         return;
     }
     repo.write("go", "");
@@ -628,7 +632,7 @@ fn scenario_74_an_interrupted_corpus() {
 /// an example went through it out of the tree. On Windows the copy has no such links.
 #[cfg(unix)]
 #[test]
-fn an_example_does_not_go_through_a_tracked_link() {
+fn scenario_77_an_example_behind_a_tracked_link() {
     let repo = lint(&["src"], "format = 'sarif'\nrules = ['R']\ncorpus = 'full'");
     repo.write("../outside/mine.txt", "my work\n");
     let outside = repo.root.parent().unwrap().join("outside");
@@ -647,6 +651,49 @@ fn an_example_does_not_go_through_a_tracked_link() {
         assert_eq!(snapshot(&outside).len(), 1, "{place}");
         assert_eq!(repo.read("out/mine.txt"), "my work\n");
     }
+}
+
+/// Somebody removes the lock of a living process, and another one takes its place. A large
+/// table keeps the lock long enough to do that. The order of the steps inside one process
+/// is in `lock::tests`.
+#[test]
+fn scenario_78_the_lock_is_removed_by_hand() {
+    let check = gate::check(BRAMA, "lint", &["src"], "format = 'sarif'");
+    let repo = gate::repo(BRAMA, &[check]);
+    let entries = (0..1000).map(|n| {
+        format!(
+            "\n[[exception]]\ncheck = 'lint'\nrule = 'R{n}'\nfile = 'src/clean.txt'\nopen = 1\n"
+        )
+    });
+    let table: String = std::iter::once("version = 1\n".into())
+        .chain(entries)
+        .collect();
+    let lock = repo.root.join(".brama/exceptions.toml.lock");
+    let mut caught = false;
+    for _ in 0..20 {
+        repo.write(TABLE, &table);
+        let mut run = repo.start(&["accept"]);
+        while run.is_running() && !caught {
+            caught = fs::remove_file(&lock).is_ok();
+        }
+        if caught {
+            repo.write(".brama/exceptions.toml.lock", "another process");
+            run.finish().has(
+                1,
+                &[
+                    "B013 .brama/exceptions.toml  somebody removed the lock of the table while this process held it, nothing was written",
+                    "run `brama accept` again",
+                    "0 lowered, 0 raised, 1 unresolved; .brama/exceptions.toml unchanged",
+                ],
+            );
+            break;
+        }
+        // The process was faster this time.
+        run.finish().has(0, &["updated"]);
+    }
+    assert!(caught, "the lock was never seen");
+    assert_eq!(repo.read(TABLE), table);
+    assert_eq!(repo.read(".brama/exceptions.toml.lock"), "another process");
 }
 
 #[test]

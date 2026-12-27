@@ -21,3 +21,7 @@ corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "-p", "brama", "
 run = ["cargo", "test", "-q"]
 format = "exit"
 watch = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".github/workflows/*"]
+suppressed = "markers"
+# At the start of a line, for the same reason.
+markers = ['^\s*#\[\s*ignore\b', '^\s*#\[\s*cfg_attr\s*\(.*\bignore\b']
+markers_in = ["crates/**/*.rs"]

@@ -68,6 +68,56 @@ pub struct Message {
     pub advice: String,
     /// What the tool itself said about a failure.
     pub details: Vec<String>,
+    /// How the output of a failed check with only an exit code ends.
+    pub output: Option<Output>,
+}
+
+/// The last lines of what a command has printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Output {
+    pub stdout: Vec<String>,
+    pub stderr: Vec<String>,
+}
+
+impl Output {
+    /// This many lines of each stream. The reason of a failure is at the end.
+    const LINES: usize = 20;
+
+    #[must_use]
+    pub fn new(stdout: &[u8], stderr: &[u8]) -> Self {
+        let last = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            let lines: Vec<&str> = text.trim_end().lines().collect();
+            let first = lines.len().saturating_sub(Self::LINES);
+            // A control character could move the cursor over the words of the gate.
+            let plain = |line: &&str| -> String {
+                line.chars()
+                    .filter(|c| *c == '\t' || !c.is_control())
+                    .collect()
+            };
+            lines[first..].iter().map(plain).collect()
+        };
+        Self {
+            stdout: last(stdout),
+            stderr: last(stderr),
+        }
+    }
+
+    fn write(&self, out: &mut String, indent: &str) {
+        for (name, lines) in [("stdout", &self.stdout), ("stderr", &self.stderr)] {
+            if lines.is_empty() {
+                continue;
+            }
+            let _ = if lines.len() == Self::LINES {
+                writeln!(out, "{indent}the last {} lines of {name}:", Self::LINES)
+            } else {
+                writeln!(out, "{indent}{name}:")
+            };
+            for line in lines {
+                let _ = writeln!(out, "{}", format!("{indent}| {line}").trim_end());
+            }
+        }
+    }
 }
 
 impl Message {
@@ -84,6 +134,7 @@ impl Message {
             message: message.into(),
             advice: advice.into(),
             details: Vec::new(),
+            output: None,
         }
     }
 
@@ -163,6 +214,9 @@ impl Message {
         if self.details.len() > DETAILS {
             let more = self.details.len() - DETAILS;
             let _ = writeln!(out, "{indent}     | … and {more} more");
+        }
+        if let Some(output) = &self.output {
+            output.write(out, &format!("{indent}     "));
         }
     }
 }
@@ -482,6 +536,34 @@ summary: 0 problems, 0 notes; total 0.0 s: checks 0.0 s, rerun 0.0 s, corpus 0.0
         assert_eq!(json["verdict"], "green");
         assert_eq!(json["complete"], false);
         assert_eq!(json["incomplete_reasons"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_end_of_an_output() {
+        let long: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
+        let output = Output::new(long.as_bytes(), b"\x1b[2Jone\n\n\ttwo\xff\n\n\n");
+        assert_eq!(output.stdout.len(), 20);
+        assert_eq!(output.stdout[0], "line 11");
+        assert_eq!(output.stderr, ["[2Jone", "", "\ttwo\u{fffd}"]);
+        let mut message = Message::new(Code::B006, "failed", "look");
+        message.output = Some(output);
+        let mut text = String::new();
+        message.write(&mut text, "");
+        assert!(
+            text.starts_with(
+                "B006 failed\n     look\n     the last 20 lines of stdout:\n     | line 11\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "| line 30\n     stderr:\n     | [2Jone\n     |\n     | \ttwo\u{fffd}\n"
+            ),
+            "{text}"
+        );
+        let mut silent = String::new();
+        Output::new(b"", b"\n").write(&mut silent, "");
+        assert_eq!(silent, "");
     }
 
     #[test]

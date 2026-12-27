@@ -37,6 +37,9 @@ version = 1
 # run = ["cargo", "test", "-q"]
 # format = "exit"
 # watch = ["Cargo.toml"]
+# suppressed = "markers"
+# markers = ['#\[\s*ignore\b', 'cfg_attr\s*\(.*\bignore\b']
+# markers_in = ["**/*.rs"]
 "#;
 
 /// Creates `.brama` at the root of the git repository that holds `start`. Returns the

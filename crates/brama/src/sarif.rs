@@ -84,10 +84,17 @@ fn read_result(run: &Value, result: &Value, roots: &Roots) -> Result<Finding, St
         line,
         level,
         message: message(&result["message"]),
-        suppressed: result["suppressions"]
-            .as_array()
-            .is_some_and(|list| !list.is_empty()),
+        suppressed: is_suppressed(result),
         violation,
+    })
+}
+
+/// A suppression that was refused, or that nobody has accepted yet, suppresses nothing.
+fn is_suppressed(result: &Value) -> bool {
+    let list = result["suppressions"].as_array();
+    list.is_some_and(|list| {
+        let open = |one: &Value| matches!(one["status"].as_str(), Some("rejected" | "underReview"));
+        !list.is_empty() && !list.iter().any(open)
     })
 }
 
@@ -320,6 +327,28 @@ mod tests {
                 .unwrap_err()
                 .contains("outside the repository")
         );
+    }
+
+    #[test]
+    fn only_an_accepted_suppression_counts() {
+        for (statuses, suppressed) in [
+            (&[None][..], true),
+            (&[Some("accepted")], true),
+            (&[Some("rejected")], false),
+            (&[Some("underReview")], false),
+            (&[Some("accepted"), Some("rejected")], false),
+            (&[], false),
+        ] {
+            let list: Vec<Value> = statuses
+                .iter()
+                .map(|status| match status {
+                    Some(status) => json!({"kind": "external", "status": status}),
+                    None => json!({"kind": "inSource"}),
+                })
+                .collect();
+            let finding = one(&json!([]), &json!({"ruleId": "A", "suppressions": list}));
+            assert_eq!(finding.suppressed, suppressed, "{statuses:?}");
+        }
     }
 
     #[test]

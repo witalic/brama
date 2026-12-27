@@ -63,12 +63,21 @@ pub fn add_eslint(test: &str, repo: &TestRepo) -> Option<String> {
     for file in ["package.json", "eslint.config.mjs"] {
         fs::copy(testbed().join(file), repo.root.join(file)).unwrap();
     }
-    let prefix = std::path::absolute(testbed()).unwrap();
-    let prefix = prefix.to_str().unwrap().replace('\\', "/");
+    let prefix = prefix();
     Some(format!(
-        "\"npx\", \"--prefix\", \"{prefix}\", \"eslint\", \"-f\", \
-         \"{prefix}/node_modules/@microsoft/eslint-formatter-sarif/sarif.js\""
+        "\"npx\", \"--prefix\", \"{prefix}\", \"eslint\", \"-f\", \"{}\"",
+        formatter(&prefix)
     ))
+}
+
+/// The folder that has the packages of ESLint, for `npx --prefix`.
+fn prefix() -> String {
+    let testbed = std::path::absolute(testbed()).unwrap();
+    testbed.to_str().unwrap().replace('\\', "/")
+}
+
+fn formatter(prefix: &str) -> String {
+    format!("{prefix}/node_modules/@microsoft/eslint-formatter-sarif/sarif.js")
 }
 
 /// A repository with a copy of the template in `testbed/`, in its green state. ESLint runs
@@ -82,16 +91,24 @@ pub fn add_eslint(test: &str, repo: &TestRepo) -> Option<String> {
 #[must_use]
 pub fn testbed_repo(test: &str, brama: &str) -> Option<TestRepo> {
     let repo = TestRepo::new(brama);
-    let eslint = add_eslint(test, &repo)?;
+    add_eslint(test, &repo)?;
     if !has_tool(test, "ruff") || !has_clippy(test) {
         return None;
     }
     copy_template(&testbed(), &repo.root);
-    repo.change(
-        ".brama/brama.toml",
-        "\"npx\", \"eslint\", \"-f\", \"@microsoft/eslint-formatter-sarif\"",
-        &eslint,
-    );
+    // Without a link to the packages both commands of ESLint need its place.
+    let config = repo.read(".brama/brama.toml");
+    let prefix = prefix();
+    let there = config
+        .replace(
+            "\"npx\", ",
+            &format!("\"npx\", \"--prefix\", \"{prefix}\", "),
+        )
+        .replace(
+            "\"@microsoft/eslint-formatter-sarif\"",
+            &format!("\"{}\"", formatter(&prefix)),
+        );
+    repo.write(".brama/brama.toml", &there);
     repo.change(
         ".brama/brama.toml",
         "corpus_link = [\"node_modules\"]\n",

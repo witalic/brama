@@ -92,6 +92,8 @@ pub struct Check {
     pub rules: BTreeSet<String>,
     pub unproven: BTreeSet<String>,
     pub failure_rules: BTreeSet<String>,
+    /// The exit codes of a tool that has done its work.
+    pub exit_codes: BTreeSet<i32>,
     pub suppressed: Suppressed,
     pub run_unsuppressed: Option<Vec<String>>,
     pub markers: Vec<Regex>,
@@ -122,6 +124,7 @@ struct RawCheck {
     rules: Option<Vec<String>>,
     unproven: Option<Vec<String>>,
     failure_rules: Option<Vec<String>>,
+    exit_codes: Option<BTreeSet<i32>>,
     suppressed: Option<Suppressed>,
     run_unsuppressed: Option<Vec<String>>,
     markers: Option<Vec<String>>,
@@ -238,6 +241,12 @@ impl Check {
             }
         }
 
+        // Linters say with 1 that they have found something.
+        let exit_codes = raw.exit_codes.unwrap_or_else(|| BTreeSet::from([0, 1]));
+        if exit_codes.is_empty() {
+            return Err("`exit_codes` must not be empty".into());
+        }
+
         let suppressed = raw.suppressed.unwrap_or(Suppressed::None);
         let rerun = suppressed == Suppressed::Rerun;
         let by_markers = suppressed == Suppressed::Markers;
@@ -319,6 +328,7 @@ impl Check {
             rules,
             unproven,
             failure_rules,
+            exit_codes,
             suppressed,
             run_unsuppressed: raw.run_unsuppressed,
             markers,
@@ -333,7 +343,8 @@ impl Check {
     }
 }
 
-/// A check with `format = "exit"` has one rule, the check itself, and nothing to count.
+/// A check with `format = "exit"` has one rule, the check itself, and no findings. All that
+/// it can count is marks in files, such as those of skipped tests.
 fn only_run(raw: &RawCheck) -> Result<(), String> {
     for (name, given) in [
         ("convert", raw.convert.is_some()),
@@ -341,10 +352,8 @@ fn only_run(raw: &RawCheck) -> Result<(), String> {
         ("rules", raw.rules.is_some()),
         ("unproven", raw.unproven.is_some()),
         ("failure_rules", raw.failure_rules.is_some()),
-        ("suppressed", raw.suppressed.is_some()),
+        ("exit_codes", raw.exit_codes.is_some()),
         ("run_unsuppressed", raw.run_unsuppressed.is_some()),
-        ("markers", raw.markers.is_some()),
-        ("markers_in", raw.markers_in.is_some()),
         ("corpus", raw.corpus.is_some()),
         ("corpus_context", raw.corpus_context.is_some()),
         ("corpus_link", raw.corpus_link.is_some()),
@@ -354,6 +363,14 @@ fn only_run(raw: &RawCheck) -> Result<(), String> {
         if given {
             return Err(format!("`{name}` has no effect with format = \"exit\""));
         }
+    }
+    if matches!(
+        raw.suppressed,
+        Some(Suppressed::Reported | Suppressed::Rerun)
+    ) {
+        return Err(
+            "with format = \"exit\" there is no report, so `suppressed` can only be \"markers\" or \"none\"".into(),
+        );
     }
     Ok(())
 }
@@ -448,7 +465,8 @@ mod tests {
         assert_eq!(clippy.suppressed, Suppressed::Markers);
         let tests = &config.checks["tests"];
         assert_eq!(tests.fail_on, Level::Warning);
-        assert_eq!(tests.suppressed, Suppressed::None);
+        assert_eq!(tests.suppressed, Suppressed::Markers);
+        assert_eq!(clippy.exit_codes, BTreeSet::from([0, 1]));
         assert_eq!(tests.corpus, CorpusMode::Sparse);
         assert!(!tests.corpus_isolated);
     }
@@ -479,8 +497,29 @@ mod tests {
             ),
             (
                 "format = \"exit\"\nsuppressed = \"markers\"",
-                "`suppressed` has no effect",
+                "`markers` is required",
             ),
+            (
+                "format = \"exit\"\nsuppressed = \"reported\"",
+                "can only be \"markers\" or \"none\"",
+            ),
+            (
+                "format = \"exit\"\nsuppressed = \"rerun\"",
+                "can only be \"markers\" or \"none\"",
+            ),
+            (
+                "format = \"exit\"\nmarkers = [\"x\"]",
+                "`markers` has no effect",
+            ),
+            (
+                "format = \"exit\"\nexit_codes = [0]",
+                "`exit_codes` has no effect",
+            ),
+            (
+                "format = \"sarif\"\nexit_codes = []",
+                "`exit_codes` must not be empty",
+            ),
+            ("format = \"sarif\"\nexit_codes = [\"0\"]", "invalid type"),
             (
                 "format = \"sarif\"\nconvert = [\"x\"]",
                 "needs format = \"brama\"",

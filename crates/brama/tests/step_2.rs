@@ -106,9 +106,9 @@ fn b006_means_no_finding_before_any_filter() {
         &["B006"],
     );
     // A suppressed finding, or one below `fail_on`, is still a finding.
-    let out = lint(&["--exit-code", "3"], sarif, "@quiet(R)\n@bad(S,note)\n");
+    let out = lint(&["--exit-code", "1"], sarif, "@quiet(R)\n@bad(S,note)\n");
     has(&out, 0, &["brama: GREEN"]);
-    // With a readable report the exit code alone means nothing.
+    // With findings it makes no difference which of the two usual codes comes.
     has(
         &lint(&["--exit-code", "0"], sarif, "@bad(R)\n"),
         1,

@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::{Check, Config, Suppressed};
+use crate::config::{Check, Config, Format, Suppressed};
 use crate::corpus::{self, Environment, Proof};
 use crate::examples::Example;
 use crate::finding::Finding;
@@ -57,6 +57,7 @@ pub fn check(
             );
             verdict.notes([dropped.check(job.name)]);
         }
+        verdict.problems(measured.failure);
         match measured.counts {
             Ok(counts) => {
                 verdict.problems(compare(&counts, table, &job.check.failure_rules));
@@ -194,6 +195,9 @@ pub struct Measured {
     /// The numbers, or the problems that stand in their place: then nothing is known
     /// about the findings, and that is not the same as zero.
     pub counts: Result<Counts, Vec<Message>>,
+    /// The failure of a check with only an exit code. Marks in files are counted all the
+    /// same.
+    pub failure: Option<Message>,
     /// Findings in the folder of the gate, which do not count.
     pub dropped: usize,
     /// Open findings at or above `fail_on`.
@@ -210,6 +214,7 @@ pub struct Measured {
 pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerdict> {
     let mut measured = Measured {
         counts: Err(Vec::new()),
+        failure: None,
         dropped: 0,
         open: None,
         run: Duration::ZERO,
@@ -217,6 +222,11 @@ pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerd
     };
     let first = match findings(job, Which::Ordinary, repo, roots, &mut measured.run)? {
         Ok(findings) => findings,
+        Err(problem) if job.check.format == Format::Exit => {
+            measured.failure = Some(*problem);
+            measured.counts = marks(repo, job.name, job.check, Counts::new())?;
+            return Ok(measured);
+        }
         Err(problem) => {
             measured.counts = Err(vec![*problem]);
             return Ok(measured);
@@ -224,25 +234,12 @@ pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerd
     };
     let (first, dropped) = keep(job.check, first);
     measured.dropped = dropped;
-    let mut counts = count(job.name, &first);
+    let counts = count(job.name, &first);
     measured.open = Some(counts.values().map(|lines| lines.open.len() as u64).sum());
 
     measured.counts = match job.check.suppressed {
         Suppressed::Reported | Suppressed::None => Ok(counts),
-        Suppressed::Markers => {
-            let files = repo.files()?;
-            match markers::count(&repo.root, files, job.name, job.check, &mut counts) {
-                Ok(()) => Ok(counts),
-                Err(reason) => Err(vec![
-                    Message::new(
-                        Code::B007,
-                        format!("marks of suppression cannot be counted: {reason}"),
-                        "make the file readable, or leave it out of `markers_in`",
-                    )
-                    .check(job.name),
-                ]),
-            }
-        }
+        Suppressed::Markers => marks(repo, job.name, job.check, counts)?,
         Suppressed::Rerun => {
             match findings(job, Which::Unsuppressed, repo, roots, &mut measured.rerun)? {
                 Ok(all) => subtract(counts, &count(job.name, &keep(job.check, all).0)),
@@ -251,6 +248,33 @@ pub fn measure(job: &Job, repo: &Repo, roots: &Roots) -> Result<Measured, NoVerd
         }
     };
     Ok(measured)
+}
+
+/// Adds the marks in files to the findings, if the check counts marks. Nothing runs.
+///
+/// # Errors
+///
+/// B012 if git cannot list the files.
+pub fn marks(
+    repo: &Repo,
+    name: &str,
+    check: &Check,
+    mut counts: Counts,
+) -> Result<Result<Counts, Vec<Message>>, NoVerdict> {
+    if check.suppressed != Suppressed::Markers {
+        return Ok(Ok(counts));
+    }
+    let counted = markers::count(&repo.root, repo.files()?, name, check, &mut counts);
+    Ok(counted.map(|()| counts).map_err(|reason| {
+        vec![
+            Message::new(
+                Code::B007,
+                format!("marks of suppression cannot be counted: {reason}"),
+                "make the file readable, or leave it out of `markers_in`",
+            )
+            .check(name),
+        ]
+    }))
 }
 
 /// One run of the check on the repository itself.

@@ -74,6 +74,29 @@ expect = []
     only(repo, "eslint").has(0, &["GREEN"]);
 }
 
+/// What `cargo test` prints belongs to cargo: it writes paths in the way of the system and
+/// builds in parallel, so the order of its messages may change.
+fn without_words_of_cargo(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let words = line.trim_start();
+        if inside && words.starts_with('|') {
+            continue;
+        }
+        inside =
+            matches!(words, "stdout:" | "stderr:") || words.starts_with("the last 20 lines of");
+        let line = if inside {
+            "         <the output of cargo>"
+        } else {
+            line
+        };
+        out += line;
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn scenario_15_the_same_output_on_every_system() {
     let Some(repo) = testbed_repo("scenario_15", BRAMA) else {
@@ -82,7 +105,8 @@ fn scenario_15_the_same_output_on_every_system() {
     let mut all = String::new();
     let mut show = |title: &str, args: &[&str]| {
         let out = repo.brama(args);
-        all += &format!("== {title}: exit code {}\n{}", out.code, out.without_time());
+        let text = without_words_of_cargo(&out.without_time());
+        all += &format!("== {title}: exit code {}\n{text}", out.code);
     };
     show("green check", &["check"]);
     show("green status", &["status"]);
@@ -98,6 +122,10 @@ fn scenario_15_the_same_output_on_every_system() {
     repo.change("ruff.toml", "\"T201\"]", "\"T201\", \"W291\"]");
     repo.write(".brama/corpus/ruff/used_import.py", "import os\n");
     show("red check", &["check"]);
+    repo.brama(&["check", "--only", "tests"]).has(
+        1,
+        &["stderr:\n         | ", "error[E0308]: mismatched types\n"],
+    );
     show(
         "red check, strict",
         &["check", "--only", "ruff", "--strict"],
@@ -254,6 +282,62 @@ fn scenario_70_forms_of_a_suppression() {
     let call = "pub fn call(v: Option<u8>) -> u8 {\n    v.expect(\"a number\")\n}\n";
     repo.write("src/lib.rs", &format!("{call}\n{start}"));
     only(&repo, "clippy").has(0, &["GREEN", "0 notes"]);
+}
+
+/// A broken function whose test is skipped: `cargo test` is green, and the mark is not.
+#[test]
+fn scenario_79_a_skipped_test() {
+    let Some(repo) = testbed_repo("scenario_79_a_skipped_test", BRAMA) else {
+        return;
+    };
+    repo.change("src/lib.rs", "tasks.first().copied()", "None");
+    only(&repo, "tests").has(1, &["B006", "| test result: FAILED. 1 passed; 1 failed;"]);
+    let broken = repo.read("src/lib.rs");
+    for mark in [
+        "#[ignore]",
+        "#[ignore = \"later\"]",
+        "#[cfg_attr(all(), ignore)]",
+    ] {
+        repo.write(
+            "src/lib.rs",
+            &broken.replace(
+                "    fn first_task",
+                &format!("    {mark}\n    fn first_task"),
+            ),
+        );
+        only(&repo, "tests")
+            .has(
+                1,
+                &[
+                    "B002 src/lib.rs:",
+                    "  *  suppressed findings: 1, allowed: 0",
+                ],
+            )
+            .lacks("B006");
+    }
+    repo.brama(&["accept", "--raise", "--only", "tests"])
+        .has(0, &["tests  * src/lib.rs  suppressed 0 -> 1"]);
+    only(&repo, "tests").has(0, &["GREEN"]);
+    repo.brama(&["diff", "--against", "main"]).has(
+        1,
+        &["tests   limit-raised      * src/lib.rs  suppressed 0 -> 1"],
+    );
+}
+
+/// Settings in a comment turn a rule off, and ESLint does not call that a suppression.
+#[test]
+fn scenario_81_settings_in_a_comment() {
+    let Some(repo) = testbed_repo("scenario_81_settings_in_a_comment", BRAMA) else {
+        return;
+    };
+    repo.write(
+        "web/new.js",
+        "/* eslint no-console: \"off\" */\nconsole.log(1);\n",
+    );
+    only(&repo, "eslint").has(
+        1,
+        &["B002 web/new.js:2  no-console  suppressed findings: 1, allowed: 0"],
+    );
 }
 
 /// Settings of ruff in a folder take the place of those at the root for this folder.

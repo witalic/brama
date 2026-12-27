@@ -33,6 +33,7 @@ fake-linter print <file>             print a file
   --level-in result|rule|nowhere     where SARIF has the level (default result)
   --kind <kind>                      the kind of every SARIF result, such as `pass`
   --suppressed report|hide|open      what to do with @quiet (default report)
+  --status <status>                  the status of every suppression in SARIF
   --only-name <name>                 read only files with this name
   --with-brama                       read `.brama` too
   --output <file>                    write the report to a file
@@ -62,6 +63,7 @@ struct Options {
     level_in: String,
     kind: Option<String>,
     suppressed: String,
+    status: Option<String>,
     only_name: Option<String>,
     with_brama: bool,
     output: Option<String>,
@@ -145,6 +147,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         level_in: "result".into(),
         kind: None,
         suppressed: "report".into(),
+        status: None,
         only_name: None,
         with_brama: false,
         output: None,
@@ -175,6 +178,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--level-in" => options.level_in = value(&["result", "rule", "nowhere"])?,
             "--kind" => options.kind = Some(value(&[])?),
             "--suppressed" => options.suppressed = value(&["report", "hide", "open"])?,
+            "--status" => options.status = Some(value(&[])?),
             "--only-name" => options.only_name = Some(value(&[])?),
             "--with-brama" => options.with_brama = true,
             "--output" => options.output = Some(value(&[])?),
@@ -408,6 +412,9 @@ fn sarif(findings: &[Finding], options: &Options) -> Result<String, String> {
             }
             if f.suppressed {
                 value["suppressions"] = json!([{"kind": "inSource"}]);
+                if let Some(status) = &options.status {
+                    value["suppressions"][0]["status"] = json!(status);
+                }
             }
             value
         })

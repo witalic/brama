@@ -185,7 +185,7 @@ mod tests {
 
     /// Somebody removes the lock of a living process, and another process takes its place.
     #[test]
-    fn the_lock_of_another_process_stays() {
+    fn scenario_78_the_lock_of_another_process_stays() {
         let folder = TempFolder::new("brama lock");
         let target = folder.join("table.toml");
         let path = folder.join("table.toml.lock");

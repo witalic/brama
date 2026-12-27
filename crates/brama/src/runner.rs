@@ -6,6 +6,7 @@
 
 //! One check: its commands, one run of it and what the run gave (sections 3 and 4).
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -16,9 +17,9 @@ use crate::config::{Check, Converter, Format, REPORT};
 use crate::examples::folder;
 use crate::finding::{self, Finding, Report, Said};
 use crate::paths::Roots;
-use crate::process::{Exit, Finished, Program, shown};
+use crate::process::{Errors, Exit, Finished, Program, shown};
 use crate::repo::{CONFIG, Repo};
-use crate::report::{Code, Message, NoVerdict};
+use crate::report::{Code, Message, NoVerdict, Output};
 use crate::sarif;
 use crate::tree::Tree;
 
@@ -61,6 +62,11 @@ pub enum Trouble {
         reason: Option<String>,
         details: Vec<Said>,
     },
+    /// B006 of a check with only an exit code: all that is known is what it has printed.
+    Red { exit: Exit, output: Output },
+    /// B006: the exit code is not one of those with which the tool ends its work. What the
+    /// report has may be only the first part.
+    Broken(Exit),
     /// B007.
     Unreadable(String),
 }
@@ -171,19 +177,48 @@ impl<'a> Job<'a> {
         roots: &Roots,
         time: &mut Duration,
     ) -> Result<Result<Vec<Finding>, Trouble>, NoVerdict> {
+        let exit = done.exit;
+        if self.check.format == Format::Exit {
+            return Ok(if exit.success() {
+                Ok(Vec::new())
+            } else {
+                let output = Output::new(&done.output, &done.errors);
+                Err(Trouble::Red { exit, output })
+            });
+        }
         let failed = |reason, details| Trouble::Failed {
-            exit: done.exit,
+            exit,
             reason,
             details,
         };
-        if self.check.format == Format::Exit {
-            return Ok(if done.exit.success() {
-                Ok(Vec::new())
-            } else {
+        let ended = matches!(exit, Exit::Code(code) if self.check.exit_codes.contains(&code));
+        // What the tool itself says about its failure comes first, then the exit code. A
+        // broken tool may well leave a broken report.
+        Ok(match self.report(done, folder, report, roots, time)? {
+            Ok(Some(Report {
+                failure: Some(failure),
+                ..
+            })) => Err(failed(Some(failure.reason), failure.details)),
+            Ok(None) => Err(failed(None, Vec::new())),
+            Ok(Some(report)) if !report.has_findings() && !exit.success() => {
                 Err(failed(None, Vec::new()))
-            });
-        }
+            }
+            _ if !ended => Err(Trouble::Broken(exit)),
+            Ok(Some(report)) => Ok(report.findings),
+            Err(reason) => Err(Trouble::Unreadable(reason)),
+        })
+    }
 
+    /// Reads the report. `None` means that the tool failed and said nothing: there is no
+    /// report that could be broken.
+    fn report(
+        &self,
+        done: &Finished,
+        folder: &Path,
+        report: Option<&Path>,
+        roots: &Roots,
+        time: &mut Duration,
+    ) -> Result<Result<Option<Report>, String>, NoVerdict> {
         let written;
         let mut output = &done.output;
         if let Some(report) = report {
@@ -195,42 +230,27 @@ impl<'a> Job<'a> {
                     } else {
                         e.to_string()
                     };
-                    return Ok(Err(Trouble::Unreadable(format!(
+                    return Ok(Err(format!(
                         "the file in place of `{REPORT}`: {reason} ({})",
                         done.exit
-                    ))));
+                    )));
                 }
             };
             output = &written;
         }
-        // A tool that failed and said nothing has no report that could be broken.
         if !done.exit.success() && output.trim_ascii().is_empty() {
-            return Ok(Err(failed(None, Vec::new())));
+            return Ok(Ok(None));
         }
         let converted;
         if let Some(convert) = &self.convert {
             converted = self.start(convert, folder, None, Some(output))?;
             *time += converted.time;
             if !converted.exit.success() {
-                return Ok(Err(Trouble::Unreadable(format!(
-                    "the converter failed ({})",
-                    converted.exit
-                ))));
+                return Ok(Err(format!("the converter failed ({})", converted.exit)));
             }
             output = &converted.output;
         }
-
-        // The exit code matters only when there is nothing else to go by.
-        Ok(match self.read(output, roots) {
-            Err(reason) => Err(Trouble::Unreadable(reason)),
-            Ok(report) => match report.failure {
-                Some(failure) => Err(failed(Some(failure.reason), failure.details)),
-                None if !report.has_findings() && !done.exit.success() => {
-                    Err(failed(None, Vec::new()))
-                }
-                None => Ok(report.findings),
-            },
-        })
+        Ok(self.read(output, roots).map(Some))
     }
 
     fn start(
@@ -247,7 +267,11 @@ impl<'a> Job<'a> {
             }
             None => &step.program,
         };
-        program.run(folder, input).map_err(|e| {
+        let errors = match self.check.format {
+            Format::Exit => Errors::Keep,
+            _ => Errors::Drop,
+        };
+        program.run(folder, input, errors).map_err(|e| {
             Message::new(
                 Code::B012,
                 format!(
@@ -300,6 +324,29 @@ impl<'a> Job<'a> {
                 format!("run `{command}`{place} to see the failure"),
             )
             .details(details.iter().map(ToString::to_string).collect()),
+            Trouble::Red { exit, output } => {
+                let mut message = Message::new(
+                    Code::B006,
+                    format!("{subject} failed without findings ({exit})"),
+                    format!("run `{command}`{place} to see the failure"),
+                );
+                message.output = Some(output);
+                message
+            }
+            Trouble::Broken(exit) => {
+                let mut advice = format!("run `{command}`{place} to see the failure");
+                if let Exit::Code(code) = exit {
+                    let _ = write!(
+                        advice,
+                        ", or add {code} to `exit_codes` if the tool ends its work with this code"
+                    );
+                }
+                Message::new(
+                    Code::B006,
+                    format!("{subject} failed: the tool did not end as `exit_codes` says ({exit})"),
+                    advice,
+                )
+            }
             Trouble::Unreadable(reason) => {
                 let format = match self.check.format {
                     Format::Sarif => "SARIF 2.1.0",

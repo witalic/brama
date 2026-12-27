@@ -8,7 +8,7 @@ brama status — stage 1, the gate's own files are not signed
               `brama diff` watches: Cargo.lock, Cargo.toml
     clippy::len_zero  proven (1 example)
     *         undeclared               exceptions: 1 suppressed in 1 file  seen in findings: 1
-  eslint      suppressed findings: counted from the report of the tool
+  eslint      suppressed findings: counted by rerun
               corpus: sparse, tool settings in context
               `brama diff` watches: eslint.config.mjs, package.json
     no-console  proven (1 example)       exceptions: 1 suppressed in 1 file
@@ -19,7 +19,7 @@ brama status — stage 1, the gate's own files are not signed
     F401      proven (1 example)
     T201      proven (1 example)       exceptions: 2 open, 1 suppressed in 1 file
     invalid-syntax  a failure of the check, never an exception
-  tests       suppressed findings: not counted
+  tests       suppressed findings: counted by markers — a file-wide marker hides new violations
               `brama diff` watches: Cargo.toml
     tests     unproven by design (no example possible)
 numbers are messages of the tools: a place that a tool reports twice counts twice
@@ -44,6 +44,7 @@ brama: RED — stage 1, the gate's own files are not signed
   tests
     B006 check failed without findings (exit code 101)
          run `cargo test -q` to see the failure
+         <the output of cargo>
 summary: 6 problems in 4 checks, 1 note
 == red check, strict: exit code 1
 brama: RED (INCOMPLETE: only check `ruff` was run (--only)) — stage 1, the gate's own files are not signed
@@ -66,7 +67,7 @@ brama status — stage 1, the gate's own files are not signed
               repeat: the same results in two runs (not a proof)
     clippy::len_zero  proven (1 example)
     *         undeclared               exceptions: 1 suppressed in 1 file
-  eslint      suppressed findings: counted from the report of the tool
+  eslint      suppressed findings: counted by rerun
               corpus: sparse, tool settings in context
               `brama diff` watches: eslint.config.mjs, package.json
               repeat: the same findings in two runs (not a proof)
@@ -80,7 +81,7 @@ brama status — stage 1, the gate's own files are not signed
     F401      proven (1 example)
     T201      proven (1 example)       exceptions: 2 open, 1 suppressed in 1 file
     invalid-syntax  a failure of the check, never an exception
-  tests       suppressed findings: not counted
+  tests       suppressed findings: counted by markers — a file-wide marker hides new violations
               `brama diff` watches: Cargo.toml
               findings: NOT KNOWN, the check gave B006 — see `brama check`
               repeat: the same results in two runs (not a proof)

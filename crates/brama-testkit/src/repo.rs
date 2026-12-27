@@ -250,6 +250,14 @@ impl TestRepo {
 pub struct Started(Child);
 
 impl Started {
+    /// # Panics
+    ///
+    /// The system does not answer.
+    #[must_use]
+    pub fn is_running(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+
     /// Stops brama as if somebody had closed its window. The tool that it has started goes
     /// on.
     ///

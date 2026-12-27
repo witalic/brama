@@ -11,13 +11,13 @@ use std::io;
 
 use serde::Serialize;
 
-use crate::check::{measure, prepare};
-use crate::config::{Config, Format};
+use crate::check::{marks, measure, prepare};
+use crate::config::{Config, Format, Suppressed};
 use crate::lock::Lock;
 use crate::paths::Roots;
 use crate::repo::{CONFIG, LOCK, Repo, TABLE, file_error};
 use crate::report::{Code, FRAME, Message, NoVerdict, STAGE, in_order, to_json, write_by_check};
-use crate::table::{Change, Table, compare};
+use crate::table::{Change, Counts, Table, compare};
 
 #[derive(Debug, Default, Serialize)]
 pub struct Accepted {
@@ -48,15 +48,25 @@ pub fn accept(
     raise: bool,
 ) -> Result<Accepted, NoVerdict> {
     repo.require_plain(LOCK)?;
-    // A check with only an exit code has no entries, so its result changes nothing here.
     let jobs = prepare(repo, config, only, |c| c.format != Format::Exit, false)?;
     let roots = Roots::new(&repo.root);
     let mut settled = Vec::new();
     let mut unresolved = Vec::new();
+    let mut settle = |name, check, counts| match counts {
+        Ok(counts) => settled.push((name, check, counts)),
+        Err(problems) => unresolved.extend(problems),
+    };
     for job in &jobs {
-        match measure(job, repo, &roots)?.counts {
-            Ok(counts) => settled.push((job, counts)),
-            Err(problems) => unresolved.extend(problems),
+        settle(job.name, job.check, measure(job, repo, &roots)?.counts);
+    }
+    // The result of a check with only an exit code changes nothing here, so it does not
+    // run. Its marks are in files.
+    for (name, check) in &config.checks {
+        if check.format == Format::Exit
+            && check.suppressed == Suppressed::Markers
+            && only.is_none_or(|only| only == name)
+        {
+            settle(name, check, marks(repo, name, check, Counts::new())?);
         }
     }
 
@@ -84,19 +94,19 @@ pub fn accept(
             )));
         }
         let now = repo.table(config)?;
-        if let Some((job, _)) = settled.iter().find(|(job, _)| !now.agrees(table, job.name)) {
+        let changed = settled.iter().find(|(name, ..)| !now.agrees(table, name));
+        if let Some((name, ..)) = changed {
             let reason = format!(
-                "the entries of `{}` changed while the checks were running, nothing was written",
-                job.name
+                "the entries of `{name}` changed while the checks were running, nothing was written"
             );
             return Ok(Some(refuse(TABLE, &reason, AGAIN)));
         }
         let mut new = now.clone();
         let mut made = Vec::new();
         let mut beyond = Vec::new();
-        for (job, counts) in &settled {
-            let failures = &job.check.failure_rules;
-            made.extend(new.settle(job.name, counts, failures, raise));
+        for (name, check, counts) in &settled {
+            let failures = &check.failure_rules;
+            made.extend(new.settle(name, counts, failures, raise));
             beyond.extend(compare(counts, &new, failures));
         }
         if only.is_none() {

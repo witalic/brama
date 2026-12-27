@@ -16,7 +16,8 @@ watch = ["**/ruff.toml", "**/.ruff.toml", "**/pyproject.toml"]
 run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "."]
 format = "sarif"
 rules = ["no-console"]
-suppressed = "reported"
+suppressed = "rerun"
+run_unsuppressed = ["npx", "eslint", "--no-inline-config", "-f", "@microsoft/eslint-formatter-sarif", "."]
 corpus_context = ["eslint.config.mjs", "package.json"]
 corpus_link = ["node_modules"]
 
@@ -36,3 +37,6 @@ corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", 
 run = ["cargo", "test", "-q"]
 format = "exit"
 watch = ["Cargo.toml"]
+suppressed = "markers"
+markers = ['#\[\s*ignore\b', 'cfg_attr\s*\(.*\bignore\b']
+markers_in = ["**/*.rs"]

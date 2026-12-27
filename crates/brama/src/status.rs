@@ -201,7 +201,7 @@ fn describe(
     table: &Table,
 ) -> CheckStatus {
     if check.format == Format::Exit {
-        let rule = RuleStatus {
+        let own = RuleStatus {
             rule: name.into(),
             state: State::Unproven,
             examples: 0,
@@ -209,27 +209,25 @@ fn describe(
             exceptions: Exceptions::default(),
             findings: None,
         };
+        // The marks that the check counts have rules of their own.
+        let mut all = vec![own];
+        all.extend(rules(name, check, measured, examples, proof, table));
         return CheckStatus {
             name: name.into(),
-            suppressed: "none",
+            suppressed: way(check.suppressed),
             corpus: None,
             failed: failed(measured),
             dropped: 0,
             watched: Watched::default(),
             repeat: None,
-            rules: vec![rule],
+            rules: all,
         };
     }
     let runs = proof.map_or(0, |proof| proof.runs);
     let problems = proof.map_or(&[][..], |proof| &proof.problems);
     CheckStatus {
         name: name.into(),
-        suppressed: match check.suppressed {
-            Suppressed::Reported => "reported",
-            Suppressed::Rerun => "rerun",
-            Suppressed::Markers => "markers",
-            Suppressed::None => "none",
-        },
+        suppressed: way(check.suppressed),
         corpus: Some(CorpusStatus {
             mode: match check.corpus {
                 CorpusMode::Sparse => "sparse",
@@ -261,6 +259,15 @@ fn describe(
     }
 }
 
+fn way(suppressed: Suppressed) -> &'static str {
+    match suppressed {
+        Suppressed::Reported => "reported",
+        Suppressed::Rerun => "rerun",
+        Suppressed::Markers => "markers",
+        Suppressed::None => "none",
+    }
+}
+
 /// The files of the work tree that `brama diff` watches for this check.
 fn watched(repo: &Repo, check: &Check) -> Result<Watched, NoVerdict> {
     let patterns: BTreeSet<String> = check.watched().map(ToString::to_string).collect();
@@ -283,6 +290,7 @@ fn watched(repo: &Repo, check: &Check) -> Result<Watched, NoVerdict> {
 
 fn failed(measured: &Measured) -> Vec<Code> {
     let problems = measured.counts.as_ref().err().into_iter().flatten();
+    let problems = problems.chain(&measured.failure);
     let codes: BTreeSet<Code> = problems.map(|problem| problem.code).collect();
     codes.into_iter().collect()
 }
@@ -376,6 +384,9 @@ fn state(check: &Check, rule: &str, examples: usize, ran: bool, fired: Fired) ->
     }
 }
 
+const TWO_WAYS: &str = "the check failed in two ways";
+const ONE_RUN: &str = "the check failed in one run and not in the other";
+
 /// Compares what two runs of a check gave. It is an observation and not a proof.
 fn differences(first: &Measured, second: &Measured) -> Repeat {
     let mut differences = Vec::new();
@@ -404,8 +415,15 @@ fn differences(first: &Measured, second: &Measured) -> Repeat {
             }
         }
         (Err(first), Err(second)) if first == second => {}
-        (Err(_), Err(_)) => differences.push("the check failed in two ways".into()),
-        _ => differences.push("the check failed in one run and not in the other".into()),
+        (Err(_), Err(_)) => differences.push(TWO_WAYS.into()),
+        _ => differences.push(ONE_RUN.into()),
+    }
+    // What a failed command prints may have times in it, so only its exit code counts.
+    let failure = |measured: &Measured| measured.failure.as_ref().map(|m| m.message.clone());
+    match (failure(first), failure(second)) {
+        (first, second) if first == second => {}
+        (Some(_), Some(_)) => differences.push(TWO_WAYS.into()),
+        _ => differences.push(ONE_RUN.into()),
     }
     Repeat {
         same: differences.is_empty(),
@@ -711,6 +729,7 @@ mod tests {
             .collect();
         Measured {
             counts: Ok(count("c", &findings)),
+            failure: None,
             dropped: 0,
             open: None,
             run: Duration::ZERO,

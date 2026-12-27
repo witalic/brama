@@ -445,11 +445,10 @@ fn settings(name: &str, old: &Check, new: &Check, changes: &mut Vec<Change>) {
         changes.push(Change::new(kind, name).field("fail_on", was, now));
     }
     if old.suppressed != new.suppressed {
-        let kind = match strength(new.suppressed).cmp(&strength(old.suppressed)) {
-            std::cmp::Ordering::Less => Kind::SuppressedWeaker,
-            std::cmp::Ordering::Greater => Kind::SuppressedStronger,
-            // Both count the findings themselves.
-            std::cmp::Ordering::Equal => Kind::FieldChanged,
+        let kind = if strength(new.suppressed) < strength(old.suppressed) {
+            Kind::SuppressedWeaker
+        } else {
+            Kind::SuppressedStronger
         };
         let (was, now) = (way(old.suppressed), way(new.suppressed));
         changes.push(Change::new(kind, name).field("suppressed", was, now));
@@ -490,9 +489,12 @@ fn way(suppressed: Suppressed) -> Value {
     })
 }
 
+/// `rerun` counts the findings themselves. `reported` sees only what the tool calls a
+/// suppression, and a rule turned off by settings in a comment is none.
 fn strength(suppressed: Suppressed) -> u8 {
     match suppressed {
-        Suppressed::Reported | Suppressed::Rerun => 2,
+        Suppressed::Rerun => 3,
+        Suppressed::Reported => 2,
         Suppressed::Markers => 1,
         Suppressed::None => 0,
     }
@@ -509,6 +511,7 @@ fn fields(check: &Check) -> Vec<(&'static str, Value)> {
         rules: _,
         unproven,
         failure_rules,
+        exit_codes,
         suppressed: _,
         run_unsuppressed,
         markers,
@@ -548,6 +551,7 @@ fn fields(check: &Check) -> Vec<(&'static str, Value)> {
         ),
         ("unproven", json!(unproven)),
         ("failure_rules", json!(failure_rules)),
+        ("exit_codes", json!(exit_codes)),
         ("run_unsuppressed", json!(run_unsuppressed)),
         (
             "markers",
@@ -748,7 +752,7 @@ suppressed = 1
                 "suppressed = 'rerun'\nrun_unsuppressed = ['x']",
                 &[
                     "field-changed run_unsuppressed  none -> [x]",
-                    "field-changed suppressed  reported -> rerun",
+                    "suppressed-stronger reported -> rerun",
                 ],
             ),
             (
@@ -764,6 +768,11 @@ suppressed = 1
                 "format = 'sarif'",
                 "format = 'sarif'\nwatch = ['new/*', 'a']",
                 &["watch-widened a", "watch-widened new/*"],
+            ),
+            (
+                "format = 'sarif'",
+                "format = 'sarif'\nexit_codes = [2, 0]",
+                &["field-changed exit_codes  [0, 1] -> [0, 2]"],
             ),
             (
                 "['lint', '.']",
@@ -784,7 +793,7 @@ suppressed = 1
         }
     }
 
-    /// `reported` and `rerun` are equal, `markers` is weaker, `none` is the weakest.
+    /// From the strongest: `rerun`, `reported`, `markers`, `none`.
     #[test]
     fn the_ways_to_count_have_their_strength() {
         let with = |way: &str| {
@@ -802,6 +811,7 @@ suppressed = 1
             ("none", "rerun"),
             ("markers", "reported"),
             ("markers", "rerun"),
+            ("reported", "rerun"),
         ] {
             let (one, other) = (with(weak), with(strong));
             for (old, new, expected) in [
@@ -820,11 +830,6 @@ suppressed = 1
                 found.retain(|change| change.contains("suppressed-"));
                 assert_eq!(found, [expected]);
             }
-        }
-        for (was, now) in [("reported", "rerun"), ("rerun", "reported")] {
-            let found = short(&with(was), &with(now));
-            assert!(found.contains(&format!("field-changed suppressed  {was} -> {now}")));
-            assert!(!found.iter().any(|change| change.starts_with("suppressed-")));
         }
     }
 
