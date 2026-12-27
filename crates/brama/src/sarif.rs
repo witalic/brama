@@ -87,6 +87,7 @@ fn read_result(run: &Value, result: &Value, roots: &Roots) -> Result<Finding, St
         suppressed: result["suppressions"]
             .as_array()
             .is_some_and(|list| !list.is_empty()),
+        violation,
     })
 }
 
@@ -251,18 +252,28 @@ mod tests {
     #[test]
     fn a_result_of_another_kind_is_not_a_violation() {
         let rules = json!([{"id": "A", "defaultConfiguration": {"level": "error"}}]);
-        for (result, level) in [
-            (json!({"ruleId": "A", "kind": "pass"}), Level::Note),
-            (json!({"ruleId": "A", "kind": "notApplicable"}), Level::Note),
-            (json!({"ruleId": "A", "kind": "fail"}), Level::Error),
-            (json!({"ruleId": "A"}), Level::Error),
+        for (result, level, violation) in [
+            (json!({"ruleId": "A", "kind": "pass"}), Level::Note, false),
+            (
+                json!({"ruleId": "A", "kind": "notApplicable"}),
+                Level::Note,
+                false,
+            ),
+            (json!({"ruleId": "A", "kind": "fail"}), Level::Error, true),
+            (json!({"ruleId": "A"}), Level::Error, true),
             (
                 json!({"ruleId": "A", "kind": "review", "level": "warning"}),
                 Level::Warning,
+                false,
             ),
-            (json!({"ruleId": "A", "level": "none"}), Level::Note),
+            (json!({"ruleId": "A", "level": "none"}), Level::Note, true),
         ] {
-            assert_eq!(one(&rules, &result).level, level, "{result}");
+            let finding = one(&rules, &result);
+            assert_eq!(
+                (finding.level, finding.violation),
+                (level, violation),
+                "{result}"
+            );
         }
     }
 

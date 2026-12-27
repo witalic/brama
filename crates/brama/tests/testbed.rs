@@ -22,6 +22,58 @@ fn only(repo: &TestRepo, check: &str) -> brama_testkit::Output {
 
 /// Every command on a green state and on a state with several problems, compared with the
 /// same text on every system. `BRAMA_BLESS=1` writes the text anew.
+/// The sample of section 3 is what projects copy, so the scenarios run on it to the letter.
+#[test]
+fn the_configuration_is_the_sample_of_the_specification() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| {
+        fs::read_to_string(root.join(path))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let ours = read("testbed/.brama/brama.toml");
+    for path in ["docs/stage-1.uk.md", "docs/stage-1.md"] {
+        let text = read(path);
+        let (_, section) = text.split_once("\n## 3. ").unwrap();
+        let (_, sample) = section.split_once("\n```toml\n").unwrap();
+        let (sample, _) = sample.split_once("```").unwrap();
+        assert_eq!(ours, sample, "{path}");
+    }
+}
+
+/// Declares `max-lines`, which the settings of ESLint have and the sample does not declare.
+fn declare_max_lines(repo: &TestRepo) {
+    repo.change(
+        ".brama/brama.toml",
+        "rules = [\"no-console\"]",
+        "rules = [\"max-lines\", \"no-console\"]",
+    );
+    let examples = ".brama/corpus/eslint/examples.toml";
+    let text = repo.read(examples);
+    repo.write(
+        examples,
+        &format!(
+            "{text}
+[[example]]
+file = \"lines_301.js\"
+expect = [\"max-lines\"]
+
+[[example]]
+file = \"lines_300.js\"
+pair = \"lines_301.js\"
+expect = []
+"
+        ),
+    );
+    for lines in [300, 301] {
+        repo.write(
+            &format!(".brama/corpus/eslint/lines_{lines}.js"),
+            &"export {};\n".repeat(lines),
+        );
+    }
+    only(repo, "eslint").has(0, &["GREEN"]);
+}
+
 #[test]
 fn scenario_15_the_same_output_on_every_system() {
     let Some(repo) = testbed_repo("scenario_15", BRAMA) else {
@@ -154,7 +206,7 @@ fn scenarios_04_05_and_06_suppressions() {
         "src/lib.rs",
         &format!("#![allow(clippy::len_zero)]\n{text}"),
     );
-    only(&repo, "clippy").has(1, &["clippy::len_zero  suppressed findings: 2, allowed: 1"]);
+    only(&repo, "clippy").has(1, &["src/lib.rs:3  *  suppressed findings: 2, allowed: 1"]);
     repo.brama(&["accept", "--raise", "--only", "clippy"])
         .has(0, &["suppressed 1 -> 2"]);
     repo.change(
@@ -167,6 +219,88 @@ fn scenarios_04_05_and_06_suppressions() {
         .has(0, &["a file-wide marker hides new violations"]);
 }
 
+/// Every form in which Rust can silence a rule. The new function would be a violation.
+#[test]
+fn scenario_70_forms_of_a_suppression() {
+    let Some(repo) = testbed_repo("scenario_70_forms_of_a_suppression", BRAMA) else {
+        return;
+    };
+    let start = repo.read("src/lib.rs");
+    let function = "pub fn none(v: &[u8]) -> bool {\n    v.len() == 0\n}\n";
+    let with = |mark: &str| format!("{mark}\n{function}\n{start}");
+    repo.write("src/lib.rs", &with("// No mark."));
+    only(&repo, "clippy").has(1, &["B001 src/lib.rs:3  clippy::len_zero"]);
+    for mark in [
+        "#[allow(clippy::len_zero)]",
+        "#[allow(clippy::needless_return, clippy::len_zero)]",
+        "#[expect(clippy::len_zero)]",
+        "#[cfg_attr(all(), allow(clippy::len_zero))]",
+        "#[cfg_attr(all(), expect(clippy::len_zero))]",
+        "#[allow(\n    clippy::needless_return,\n    clippy::len_zero,\n)]",
+        "#[ allow ( clippy::len_zero ) ]",
+    ] {
+        repo.write("src/lib.rs", &with(mark));
+        only(&repo, "clippy")
+            .has(
+                1,
+                &[
+                    "B002 src/lib.rs:",
+                    "  *  suppressed findings: 2, allowed: 1",
+                ],
+            )
+            .lacks("B001");
+    }
+    // The name of a method is not a mark.
+    let call = "pub fn call(v: Option<u8>) -> u8 {\n    v.expect(\"a number\")\n}\n";
+    repo.write("src/lib.rs", &format!("{call}\n{start}"));
+    only(&repo, "clippy").has(0, &["GREEN", "0 notes"]);
+}
+
+/// Settings of ruff in a folder take the place of those at the root for this folder.
+#[test]
+fn scenarios_71_and_72_settings_in_a_folder() {
+    let test = "scenarios_71_and_72_settings_in_a_folder";
+    let Some(repo) = testbed_repo(test, BRAMA) else {
+        return;
+    };
+    let diff = || repo.brama(&["diff", "--against", "main"]);
+    repo.write("py/app/ruff.toml", "[lint]\nselect = [\"F401\"]\n");
+    let tools = repo.read("py/app/tools.py");
+    repo.write("py/app/tools.py", &format!("{tools}\n\nprint(here())\n"));
+    only(&repo, "ruff").has(0, &["GREEN", "B101 py/app/main.py  T201"]);
+    diff().has(
+        1,
+        &[
+            "ruff    context-changed   py/app/ruff.toml (added)",
+            "0 weaker, 1 unclear, 0 stronger",
+        ],
+    );
+
+    repo.brama(&["accept"]).has(0, &["open 2 -> 0"]);
+    diff().has(
+        1,
+        &[
+            "ruff    limit-lowered-unchanged  T201 py/app/main.py  open 2 -> 0",
+            "ruff    limit-lowered-unchanged  T201 py/app/main.py  suppressed 1 -> 0",
+            "0 weaker, 3 unclear, 0 stronger",
+        ],
+    );
+
+    // From the start again, and this time the violation is really corrected.
+    let Some(repo) = testbed_repo(test, BRAMA) else {
+        return;
+    };
+    repo.change(MAIN, "    print(\"Bye,\", name)\n", "");
+    repo.brama(&["accept"]).has(0, &["open 2 -> 1"]);
+    repo.brama(&["diff", "--against", "main"]).has(
+        0,
+        &[
+            "ruff    limit-lowered     T201 py/app/main.py  open 2 -> 1",
+            "0 weaker, 0 unclear, 1 stronger",
+        ],
+    );
+}
+
 #[test]
 fn scenarios_09_and_23_settings_of_the_tools() {
     let test = "scenarios_09_and_23_settings_of_the_tools";
@@ -175,6 +309,7 @@ fn scenarios_09_and_23_settings_of_the_tools() {
     };
     repo.change("ruff.toml", "\"F401\", ", "");
     only(&repo, "ruff").has(1, &["B004 .brama/corpus/ruff/unused_import.py  F401"]);
+    declare_max_lines(&repo);
     repo.change("eslint.config.mjs", "300", "400");
     only(&repo, "eslint").has(1, &["B004 .brama/corpus/eslint/lines_301.js  max-lines"]);
     repo.change("eslint.config.mjs", "400", "299");

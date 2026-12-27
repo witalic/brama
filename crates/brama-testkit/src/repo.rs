@@ -11,11 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
+
+use crate::TempFolder;
 
 /// A git repository in a temporary folder. The folder goes away with the value.
 ///
@@ -23,7 +24,7 @@ use serde_json::Value;
 #[derive(Debug)]
 pub struct TestRepo {
     brama: PathBuf,
-    outer: PathBuf,
+    outer: TempFolder,
     pub root: PathBuf,
 }
 
@@ -107,17 +108,22 @@ impl TestRepo {
     /// The folder cannot be created.
     #[must_use]
     pub fn without_git(brama: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let outer = env::temp_dir().join(format!("brama test {}-{n}", process::id()));
+        let outer = TempFolder::new("brama test");
         let root = outer.join("repo");
-        let _ = fs::remove_dir_all(&outer);
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(outer.join(TEMP)).unwrap();
         Self {
             brama: brama.into(),
             outer,
             root,
         }
+    }
+
+    /// The temporary folder of every program that this repository starts. Other tests do
+    /// not see what is in it.
+    #[must_use]
+    pub fn temp(&self) -> PathBuf {
+        self.outer.join(TEMP)
     }
 
     /// Writes a file, with the folders it needs.
@@ -244,6 +250,17 @@ impl TestRepo {
 pub struct Started(Child);
 
 impl Started {
+    /// Stops brama as if somebody had closed its window. The tool that it has started goes
+    /// on.
+    ///
+    /// # Panics
+    ///
+    /// Brama cannot be stopped.
+    pub fn kill(mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+
     /// # Panics
     ///
     /// Brama prints something that is not UTF-8.
@@ -261,12 +278,7 @@ fn finished(output: process::Output) -> Output {
     }
 }
 
-impl Drop for TestRepo {
-    fn drop(&mut self) {
-        // A file that is still open must not hide the result of the test.
-        let _ = fs::remove_dir_all(&self.outer);
-    }
-}
+const TEMP: &str = "temp dir";
 
 /// The settings of the person who runs the tests must not change the result, and git
 /// must not find a repository above the temporary folder.
@@ -279,6 +291,7 @@ fn isolated<'a>(command: &'a mut Command, ceiling: &Path) -> &'a mut Command {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("CARGO_TARGET_DIR")
+        .envs(["TMPDIR", "TEMP", "TMP"].map(|name| (name, ceiling.join(TEMP))))
 }
 
 /// The path of the fake linter, with `/`, ready for `brama.toml`.

@@ -28,8 +28,8 @@ pub struct State {
     pub table: Table,
     /// The examples of each check that has any.
     pub examples: BTreeMap<String, Vec<Example>>,
-    /// What the files hold, by path: the files of the examples and the files that a check
-    /// watches. A file that is not there is not in the map.
+    /// What the files hold, by path: the files of the examples, the files that a check
+    /// watches and the files with a lower limit. A file that is not there is not in the map.
     pub contents: BTreeMap<String, String>,
 }
 
@@ -59,6 +59,7 @@ pub enum Kind {
     ExampleChanged,
     LimitRaised,
     LimitLowered,
+    LimitLoweredUnchanged,
     FailOnRaised,
     FailOnLowered,
     SuppressedWeaker,
@@ -83,6 +84,7 @@ impl Kind {
             | Self::WatchNarrowed => Class::Weaker,
             Self::ExpectChanged
             | Self::ExampleChanged
+            | Self::LimitLoweredUnchanged
             | Self::FieldChanged
             | Self::ContextChanged => Class::Unclear,
             Self::CheckAdded
@@ -109,6 +111,7 @@ impl Kind {
             Self::ExampleChanged => "example-changed",
             Self::LimitRaised => "limit-raised",
             Self::LimitLowered => "limit-lowered",
+            Self::LimitLoweredUnchanged => "limit-lowered-unchanged",
             Self::FailOnRaised => "fail-on-raised",
             Self::FailOnLowered => "fail-on-lowered",
             Self::SuppressedWeaker => "suppressed-weaker",
@@ -202,7 +205,10 @@ impl fmt::Display for Change {
             Kind::ExpectChanged => write!(f, "  {was} -> {now}"),
             // A changed text has nothing to show in one line.
             Kind::ExampleChanged if self.field == Some("text") => Ok(()),
-            Kind::ExampleChanged | Kind::LimitRaised | Kind::LimitLowered => {
+            Kind::ExampleChanged
+            | Kind::LimitRaised
+            | Kind::LimitLowered
+            | Kind::LimitLoweredUnchanged => {
                 write!(f, "  {} {was} -> {now}", self.field.unwrap_or_default())
             }
             Kind::FieldChanged => {
@@ -379,10 +385,28 @@ fn context(name: &str, old: &Side, new: &Side, changes: &mut Vec<Change>) {
     }
 }
 
+/// The files whose limit is lower in the new state. Their contents tell whether somebody
+/// has corrected the code.
+#[must_use]
+pub fn lowered<'a>(old: &'a State, new: &State) -> BTreeSet<&'a String> {
+    let lower = |key: &&Key| {
+        let (was, now) = (old.table.limit(key), new.table.limit(key));
+        now.open < was.open || now.suppressed < was.suppressed
+    };
+    let keys = old.table.limits.keys().filter(lower);
+    keys.filter_map(|key| key.file.as_ref()).collect()
+}
+
 fn limits(old: &State, new: &State, changes: &mut Vec<Change>) {
     let (before, after) = (&old.table, &new.table);
     let keys: BTreeSet<&Key> = before.limits.keys().chain(after.limits.keys()).collect();
     for key in keys {
+        // Findings do not disappear by themselves. If the file is the same, or if there is
+        // nothing to compare it with, something else has silenced the tool.
+        let corrected = key.file.as_ref().is_some_and(|file| {
+            let was = old.contents.get(file);
+            was.is_some() && was != new.contents.get(file)
+        });
         // Without its check an entry limits nothing, so its loss is not an improvement.
         let checked = new.config.checks.contains_key(&key.check);
         let (was, now) = (before.limit(key), after.limit(key));
@@ -392,10 +416,11 @@ fn limits(old: &State, new: &State, changes: &mut Vec<Change>) {
         ] {
             let kind = match was.cmp(&now) {
                 std::cmp::Ordering::Less => Kind::LimitRaised,
-                std::cmp::Ordering::Greater => Kind::LimitLowered,
+                std::cmp::Ordering::Greater if corrected => Kind::LimitLowered,
+                std::cmp::Ordering::Greater => Kind::LimitLoweredUnchanged,
                 std::cmp::Ordering::Equal => continue,
             };
-            if kind == Kind::LimitLowered && !checked {
+            if kind != Kind::LimitRaised && !checked {
                 continue;
             }
             changes.push(
@@ -479,7 +504,6 @@ fn fields(check: &Check) -> Vec<(&'static str, Value)> {
     let Check {
         run,
         format,
-        report,
         convert,
         fail_on: _,
         rules: _,
@@ -514,7 +538,6 @@ fn fields(check: &Check) -> Vec<(&'static str, Value)> {
                 Format::Exit => "exit",
             }),
         ),
-        ("report", json!(report)),
         (
             "convert",
             match convert {
@@ -692,7 +715,7 @@ suppressed = 1
                 "open = 1\nsuppressed = 2",
                 &[
                     "limit-raised A x.py  suppressed 1 -> 2",
-                    "limit-lowered A x.py  open 2 -> 1",
+                    "limit-lowered-unchanged A x.py  open 2 -> 1",
                 ],
             ),
             (
@@ -701,8 +724,8 @@ suppressed = 1
                 &[
                     "limit-raised A y.py  open 0 -> 2",
                     "limit-raised A y.py  suppressed 0 -> 1",
-                    "limit-lowered A x.py  open 2 -> 0",
-                    "limit-lowered A x.py  suppressed 1 -> 0",
+                    "limit-lowered-unchanged A x.py  open 2 -> 0",
+                    "limit-lowered-unchanged A x.py  suppressed 1 -> 0",
                 ],
             ),
             (
@@ -761,15 +784,83 @@ suppressed = 1
         }
     }
 
+    /// `reported` and `rerun` are equal, `markers` is weaker, `none` is the weakest.
     #[test]
-    fn the_way_to_count_can_get_stronger() {
-        let new = base();
-        let old = state(
-            &CONFIG.replace("suppressed = 'reported'\n", ""),
-            EXAMPLES,
-            TABLE,
+    fn the_ways_to_count_have_their_strength() {
+        let with = |way: &str| {
+            let fields = match way {
+                "rerun" => "\nrun_unsuppressed = ['x']",
+                "markers" => "\nmarkers = ['x']\nmarkers_in = ['*']",
+                _ => "",
+            };
+            let config = CONFIG.replace("'reported'", &format!("'{way}'{fields}"));
+            state(&config, EXAMPLES, TABLE)
+        };
+        for (weak, strong) in [
+            ("none", "markers"),
+            ("none", "reported"),
+            ("none", "rerun"),
+            ("markers", "reported"),
+            ("markers", "rerun"),
+        ] {
+            let (one, other) = (with(weak), with(strong));
+            for (old, new, expected) in [
+                (
+                    &one,
+                    &other,
+                    format!("suppressed-stronger {weak} -> {strong}"),
+                ),
+                (
+                    &other,
+                    &one,
+                    format!("suppressed-weaker {strong} -> {weak}"),
+                ),
+            ] {
+                let mut found = short(old, new);
+                found.retain(|change| change.contains("suppressed-"));
+                assert_eq!(found, [expected]);
+            }
+        }
+        for (was, now) in [("reported", "rerun"), ("rerun", "reported")] {
+            let found = short(&with(was), &with(now));
+            assert!(found.contains(&format!("field-changed suppressed  {was} -> {now}")));
+            assert!(!found.iter().any(|change| change.starts_with("suppressed-")));
+        }
+    }
+
+    /// A limit gets lower honestly only together with the file.
+    #[test]
+    fn a_lower_limit_and_its_file() {
+        let whole = "\n[[exception]]\ncheck = 'c'\nrule = 'P'\nopen = 1\n";
+        let table = format!("{TABLE}{whole}");
+        let with = |table: &str, text: Option<&str>| {
+            let mut state = state(CONFIG, EXAMPLES, table);
+            let text = text.map(|text| ("x.py".into(), text.into()));
+            state.contents.extend(text);
+            state
+        };
+        let old = with(&table, Some("old"));
+        let lower = table.replace("open = 2", "open = 1");
+        let named = lowered(&old, &with(&lower, None));
+        assert_eq!(named.into_iter().collect::<Vec<_>>(), ["x.py"]);
+        for (was, now, kind) in [
+            (Some("old"), Some("new"), "limit-lowered"),
+            (Some("old"), None, "limit-lowered"),
+            (Some("old"), Some("old"), "limit-lowered-unchanged"),
+            // There is nothing to compare with.
+            (None, Some("new"), "limit-lowered-unchanged"),
+            (None, None, "limit-lowered-unchanged"),
+        ] {
+            assert_eq!(
+                short(&with(&table, was), &with(&lower, now)),
+                [format!("{kind} A x.py  open 2 -> 1")]
+            );
+        }
+        // An entry about the whole project has no file.
+        assert_eq!(
+            short(&old, &with(TABLE, Some("new"))),
+            ["limit-lowered-unchanged P  open 1 -> 0"]
         );
-        assert_eq!(short(&old, &new), ["suppressed-stronger none -> reported"]);
     }
 
     #[test]

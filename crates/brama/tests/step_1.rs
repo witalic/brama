@@ -18,7 +18,12 @@ fn init_creates_the_folder_at_the_root() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         out.text,
-        "created .brama/brama.toml\ncreated .brama/exceptions.toml\ncreated .brama/corpus/\n"
+        "created .brama/brama.toml
+created .brama/exceptions.toml
+created .brama/corpus/
+add this line to .gitignore, it is the lock of the exceptions table:
+/.brama/exceptions.toml.lock
+"
     );
     assert!(repo.read(".brama/brama.toml").contains("# [check.ruff]"));
     assert!(repo.read(".brama/exceptions.toml").contains("version = 1"));

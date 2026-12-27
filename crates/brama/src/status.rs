@@ -14,11 +14,12 @@ use serde::Serialize;
 use crate::check::{Measured, Scope, Surveyed, incomplete, measure, survey};
 use crate::config::{Check, Config, CorpusMode, Format, Suppressed};
 use crate::corpus::{self, Proof};
-use crate::examples::Example;
+use crate::examples::{Example, Fired};
 use crate::paths::Roots;
 use crate::repo::{FOLDER, Repo};
 use crate::report::{Code, FRAME, NoVerdict, STAGE, to_json};
 use crate::table::{Counts, Key, Table};
+use crate::tree;
 
 #[derive(Debug, Serialize)]
 pub struct Status {
@@ -26,6 +27,16 @@ pub struct Status {
     complete: bool,
     incomplete_reasons: Vec<String>,
     checks: Vec<CheckStatus>,
+    /// The folders `brama-*` among the temporary files, or the reason why they are not
+    /// known.
+    temporary: Temporary,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Temporary {
+    Folders(Vec<String>),
+    NotRead(String),
 }
 
 #[derive(Debug, Serialize)]
@@ -91,6 +102,8 @@ struct RuleStatus {
 #[serde(rename_all = "snake_case")]
 enum State {
     Proven,
+    /// Examples fired, and each of them below `fail_on`: such a violation is not counted.
+    ProvenBelowFailOn,
     /// Declared, and no example fired in this run.
     NotProven,
     HasExampleNotRun,
@@ -166,6 +179,16 @@ pub fn status(
         complete: incomplete_reasons.is_empty(),
         incomplete_reasons,
         checks,
+        // Last: the trees of this run are gone, unless one could not be removed.
+        temporary: match tree::temporary() {
+            Ok(folders) => Temporary::Folders(
+                folders
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect(),
+            ),
+            Err(e) => Temporary::NotRead(e.to_string()),
+        },
     })
 }
 
@@ -316,7 +339,7 @@ fn rules(
                 rule: rule.into(),
                 state: state(check, rule, examples, ran, fired),
                 examples,
-                fired,
+                fired: fired.examples,
                 exceptions: exceptions.remove(rule).unwrap_or_default(),
                 findings: seen
                     .as_ref()
@@ -326,7 +349,7 @@ fn rules(
         .collect();
     // What the project declared comes first, and what nobody declared comes last.
     let order = |rule: &RuleStatus| match rule.state {
-        State::Proven | State::NotProven | State::HasExampleNotRun => 0,
+        State::Proven | State::ProvenBelowFailOn | State::NotProven | State::HasExampleNotRun => 0,
         State::Unproven => 1,
         State::Failure => 2,
         State::Undeclared => 3,
@@ -335,15 +358,17 @@ fn rules(
     rules
 }
 
-fn state(check: &Check, rule: &str, examples: usize, ran: bool, fired: usize) -> State {
+fn state(check: &Check, rule: &str, examples: usize, ran: bool, fired: Fired) -> State {
     if check.unproven.contains(rule) {
         State::Unproven
     } else if check.failure_rules.contains(rule) {
         State::Failure
     } else if !check.rules.contains(rule) {
         State::Undeclared
-    } else if fired > 0 {
+    } else if fired.counted > 0 {
         State::Proven
+    } else if fired.examples > 0 {
+        State::ProvenBelowFailOn
     } else if examples > 0 && !ran {
         State::HasExampleNotRun
     } else {
@@ -429,10 +454,30 @@ impl Status {
         for check in &self.checks {
             check.write(&mut out);
         }
+        self.temporary.write(&mut out);
         out.push_str(
             "numbers are messages of the tools: a place that a tool reports twice counts twice\n",
         );
         out
+    }
+}
+
+impl Temporary {
+    fn write(&self, out: &mut String) {
+        match self {
+            Self::Folders(folders) if folders.is_empty() => {}
+            Self::Folders(folders) => {
+                out.push_str(
+                    "temporary folders `brama-*`: left by interrupted runs or in use by runs that go on now; the gate does not remove them\n",
+                );
+                for folder in folders {
+                    let _ = writeln!(out, "  {folder}");
+                }
+            }
+            Self::NotRead(reason) => {
+                let _ = writeln!(out, "temporary folders `brama-*`: NOT KNOWN, {reason}");
+            }
+        }
     }
 }
 
@@ -583,12 +628,15 @@ impl CorpusStatus {
 
 impl RuleStatus {
     fn state_text(&self, corpus: Option<&CorpusStatus>) -> String {
-        let examples = |n: usize| format!("{n} example{}", if n == 1 { "" } else { "s" });
+        let s = if self.examples == 1 { "" } else { "s" };
+        let fired = if self.fired == self.examples {
+            format!("({} example{s})", self.examples)
+        } else {
+            format!("({} of {} example{s})", self.fired, self.examples)
+        };
         match self.state {
-            State::Proven if self.fired == self.examples => {
-                format!("proven ({})", examples(self.examples))
-            }
-            State::Proven => format!("proven ({} of {})", self.fired, examples(self.examples)),
+            State::Proven => format!("proven {fired}"),
+            State::ProvenBelowFailOn => format!("proven, BELOW fail_on {fired}"),
             State::NotProven if self.examples == 0 => "NOT PROVEN: no example".into(),
             State::NotProven => "NOT PROVEN: no example fired in this run".into(),
             State::HasExampleNotRun => "has example, not run".into(),
@@ -658,6 +706,7 @@ mod tests {
                 level: Level::Error,
                 message: String::new(),
                 suppressed: *suppressed,
+                violation: true,
             })
             .collect();
         Measured {

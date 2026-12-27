@@ -15,7 +15,7 @@ use crate::check::{measure, prepare};
 use crate::config::{Config, Format};
 use crate::lock::Lock;
 use crate::paths::Roots;
-use crate::repo::{CONFIG, Repo, TABLE, file_error};
+use crate::repo::{CONFIG, LOCK, Repo, TABLE, file_error};
 use crate::report::{Code, FRAME, Message, NoVerdict, STAGE, in_order, to_json, write_by_check};
 use crate::table::{Change, Table, compare};
 
@@ -47,6 +47,7 @@ pub fn accept(
     only: Option<&str>,
     raise: bool,
 ) -> Result<Accepted, NoVerdict> {
+    repo.require_plain(LOCK)?;
     // A check with only an exit code has no entries, so its result changes nothing here.
     let jobs = prepare(repo, config, only, |c| c.format != Format::Exit, false)?;
     let roots = Roots::new(&repo.root);
@@ -65,12 +66,13 @@ pub fn accept(
     let mut changes = Vec::new();
     let mut written = false;
     let mut update = || -> Result<Option<Message>, NoVerdict> {
+        repo.require_plain(LOCK)?;
         let Some(lock) = Lock::take(&repo.root.join(TABLE)).map_err(not_written)? else {
             return Ok(Some(refuse(
                 TABLE,
                 "another process holds the lock of the table, nothing was written",
                 &format!(
-                    "see whether another `brama accept` is running, and if not, remove {TABLE}.lock"
+                    "see whether another `brama accept` is running, and if not, remove {LOCK}"
                 ),
             )));
         };

@@ -6,7 +6,7 @@
 
 //! Step 2: running checks, reading reports, the verdict. Needs only Rust and git.
 
-use brama_testkit::{Output, TestRepo, fake_linter, gate};
+use brama_testkit::{Output, TestRepo, fake_linter, gate, link_folder, snapshot};
 
 const BRAMA: &str = env!("CARGO_BIN_EXE_brama");
 const FRAME: &str = "stage 1, the gate's own files are not signed";
@@ -136,10 +136,7 @@ summary: 1 problem in 1 check, 0 notes
         (&["--level-in", "rule"], "format = \"sarif\""),
         (&["--format", "brama"], "format = \"brama\""),
         (&["--format", "plain"], &convert),
-        (
-            &["--output", "lint report.sarif"],
-            "format = \"sarif\"\nreport = \"lint report.sarif\"",
-        ),
+        (&["--output", "{report}"], "format = \"sarif\""),
     ] {
         let out = lint(args, fields, file);
         assert_eq!(out.code, 1, "{args:?}");
@@ -235,9 +232,9 @@ fn b007_for_a_report_that_cannot_be_read() {
             "it is not JSON",
         ),
         (
-            &[],
-            "format = \"sarif\"\nreport = \"none.sarif\"",
-            "none.sarif: ",
+            &["--config", "{report}"],
+            sarif,
+            "the file in place of `{report}`: ",
         ),
         (
             &["--exit-code", "0"],
@@ -372,48 +369,42 @@ fn b012_for_a_missing_command_before_anything_runs() {
     assert_eq!(repo.brama(&["check", "--only", "a"]).code, 0);
 }
 
+/// The gate once removed the file that `report` named. Whatever lies there now stays: a file
+/// that git ignores, the table itself, a file outside the repository behind a linked folder.
 #[test]
-fn an_old_report_does_not_pass_for_a_new_one() {
-    let repo = repo(&[check(
-        "lint",
-        &["--format", "none", "--exit-code", "0", "src"],
-        "format = \"brama\"\nreport = \"out/report.txt\"",
-    )]);
-    repo.write(".gitignore", "/out/\n");
-    repo.write("out/report.txt", "");
-    has(
-        &repo.brama(&["check"]),
-        1,
-        &["B007 the report cannot be read: out/report.txt: "],
-    );
-    assert!(!repo.root.join("out/report.txt").exists());
-}
-
-#[test]
-fn scenario_45_a_report_that_git_does_not_ignore() {
+fn scenario_45_the_field_report_is_gone() {
     let repo = repo(&[check(
         "lint",
         &["--output", "ran.txt", "src"],
-        "format = \"brama\"\nreport = \"mine.txt\"",
+        "format = \"brama\"\nreport = \"<file>\"",
     )]);
-    repo.write("mine.txt", "my work\n");
-    let refused = |out: &Output| {
-        has(
-            out,
-            2,
-            &[
-                "B009 .brama/brama.toml  [check.lint] `report`: git does not ignore mine.txt",
-                "add mine.txt to .gitignore, or name a file that git ignores",
-            ],
-        );
-        assert_eq!(repo.read("mine.txt"), "my work\n");
-        assert!(!repo.root.join("ran.txt").exists());
-    };
-    refused(&repo.brama(&["check"]));
-    // A tracked file is not ignored, even when `.gitignore` names it.
-    repo.commit();
-    repo.write(".gitignore", "mine.txt\n");
-    refused(&repo.brama(&["check"]));
+    repo.write(".gitignore", ".env\n/out\n/.brama/exceptions.toml\n");
+    repo.write(".env", "KEY=1\n");
+    repo.write(".brama/exceptions.toml", gate::TABLE);
+    repo.write("../outside/mine.txt", "my work\n");
+    let outer = repo.root.parent().unwrap();
+    link_folder(&outer.join("outside"), &repo.root.join("out")).unwrap();
+    let config = repo.read(".brama/brama.toml");
+    for file in [".env", ".brama/exceptions.toml", "out/mine.txt"] {
+        repo.write(".brama/brama.toml", &config.replace("<file>", file));
+        let before = snapshot(outer);
+        for args in [
+            &["check"][..],
+            &["accept"],
+            &["accept", "--raise"],
+            &["status"],
+        ] {
+            repo.brama(args).has(
+                2,
+                &[
+                    "B009 .brama/brama.toml:5  `report` is not a field any more: put `{report}` in the command in place of the path",
+                    "correct .brama/brama.toml\n",
+                ],
+            );
+        }
+        assert!(snapshot(outer) == before, "{file}");
+    }
+    assert_eq!(repo.read("out/mine.txt"), "my work\n");
 }
 
 #[test]

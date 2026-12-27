@@ -160,11 +160,8 @@ summary: 5 weaker, 0 unclear, 0 stronger
 #[test]
 fn scenario_35_one_counter_for_another() {
     let repo = branch();
-    repo.change(
-        TABLE,
-        "open = 2\nsuppressed = 1",
-        "open = 1\nsuppressed = 2",
-    );
+    repo.change("py/app.txt", "@bad(T201)", "@quiet(T201)");
+    repo.brama(&["accept", "--raise"]).has(0, &["updated"]);
     assert_eq!(
         changes(&repo),
         "  WEAKER
@@ -175,13 +172,74 @@ summary: 1 weaker, 0 unclear, 1 stronger
 "
     );
     assert_eq!(diff(&repo).code, 1);
+
+    // The same only in the table: the file is what it was.
+    let repo = branch();
+    repo.change(
+        TABLE,
+        "open = 2\nsuppressed = 1",
+        "open = 1\nsuppressed = 2",
+    );
+    assert_eq!(
+        changes(&repo),
+        "  WEAKER
+    py      limit-raised             T201 py/app.txt  suppressed 1 -> 2
+  UNCLEAR
+    py      limit-lowered-unchanged  T201 py/app.txt  open 2 -> 1
+summary: 1 weaker, 1 unclear, 0 stronger
+"
+    );
+    assert_eq!(diff(&repo).code, 1);
+}
+
+/// Without the settings of the tool nobody can tell a fix from a rule that was turned off.
+#[test]
+fn scenario_72_a_limit_that_went_down_by_itself() {
+    let repo = branch();
+    repo.change(
+        CONFIG,
+        "'--suppressed', 'hide', 'py'",
+        "'--config', 'lint.conf', '--suppressed', 'hide', 'py'",
+    );
+    repo.change(
+        CONFIG,
+        "'--suppressed', 'open', 'py'",
+        "'--config', 'lint.conf', '--suppressed', 'open', 'py'",
+    );
+    repo.commit();
+    repo.git(&["branch", "-f", "main"]);
+    let table = repo.read(TABLE);
+    repo.write("lint.conf", "max-lines 300\noff T201\n");
+    repo.brama(&["accept"]).has(0, &["open 2 -> 0", "updated"]);
+    assert_eq!(
+        changes(&repo),
+        "  UNCLEAR
+    py      limit-lowered-unchanged  T201 py/app.txt  open 2 -> 0
+    py      limit-lowered-unchanged  T201 py/app.txt  suppressed 1 -> 0
+    py      context-changed          lint.conf
+summary: 0 weaker, 3 unclear, 0 stronger
+"
+    );
+    assert_eq!(diff(&repo).code, 1);
+
+    repo.write("lint.conf", "max-lines 300\n");
+    repo.write(TABLE, &table);
+    repo.change("py/app.txt", "@bad(T201)\n", "");
+    repo.brama(&["accept"]).has(0, &["open 2 -> 1", "updated"]);
+    assert_eq!(
+        changes(&repo),
+        "  STRONGER
+    py      limit-lowered     T201 py/app.txt  open 2 -> 1
+summary: 0 weaker, 0 unclear, 1 stronger
+"
+    );
+    assert_eq!(diff(&repo).code, 0);
 }
 
 #[test]
 fn scenario_41_exit_codes() {
     for (file, from, to, code) in [
         ("py/app.txt", "start", "other code", 0),
-        (TABLE, "open = 2", "open = 1", 0),
         ("lint.conf", "300", "400", 1),
         (TABLE, "open = 2", "open = 3", 1),
     ] {
@@ -189,6 +247,11 @@ fn scenario_41_exit_codes() {
         repo.change(file, from, to);
         assert_eq!(diff(&repo).code, code, "{file}: {to}");
     }
+    // A limit goes down together with the code that was corrected.
+    let repo = branch();
+    repo.change("py/app.txt", "@bad(T201)\n", "");
+    repo.change(TABLE, "open = 2", "open = 1");
+    assert_eq!(diff(&repo).code, 0);
     let repo = branch();
     let out = repo.brama(&["diff", "--against", "no-such-branch"]);
     out.has(

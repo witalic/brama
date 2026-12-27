@@ -15,7 +15,7 @@ use crate::accept::accept;
 use crate::check::{self, Scope};
 use crate::diff;
 use crate::init;
-use crate::repo::Repo;
+use crate::repo::{LOCK, Repo};
 use crate::report::{NoVerdict, to_json};
 use crate::status::status;
 
@@ -108,13 +108,23 @@ fn run_init(folder: &Path, options: &Options) -> Result<(String, u8), NoVerdict>
     #[derive(serde::Serialize)]
     struct Out<'a> {
         created: &'a [String],
+        /// The line that the owner should add to `.gitignore`.
+        gitignore: &'a str,
     }
     let created = init::init(folder)?;
-    let text = if options.json {
-        to_json(&Out { created: &created })
-    } else {
-        created.iter().map(|p| format!("created {p}\n")).collect()
-    };
+    let line = format!("/{LOCK}");
+    if options.json {
+        let out = Out {
+            created: &created,
+            gitignore: &line,
+        };
+        return Ok((to_json(&out), 0));
+    }
+    let mut text: String = created.iter().map(|p| format!("created {p}\n")).collect();
+    // A lock that got into a commit would stop `brama accept` in every clone.
+    text += "add this line to .gitignore, it is the lock of the exceptions table:\n";
+    text += &line;
+    text += "\n";
     Ok((text, 0))
 }
 

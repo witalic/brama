@@ -79,6 +79,15 @@ impl Program {
         })
     }
 
+    /// The same program with changed arguments.
+    #[must_use]
+    pub fn with_args(&self, change: impl Fn(&str) -> String) -> Self {
+        Self {
+            path: self.path.clone(),
+            args: self.args.iter().map(|arg| change(arg)).collect(),
+        }
+    }
+
     /// Runs the program in `folder` and waits for it. The errors that the program prints
     /// are not kept: the advice of the gate says how to see them.
     ///

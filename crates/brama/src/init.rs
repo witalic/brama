@@ -6,8 +6,8 @@
 
 //! `brama init` (section 7): creates the folder and recognises nothing.
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use crate::repo::{CONFIG, FOLDER, TABLE, git_root};
@@ -31,6 +31,7 @@ version = 1
 # run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
 # failure_rules = ["invalid-syntax"]
 # corpus_context = ["ruff.toml"]
+# watch = ["**/ruff.toml", "**/.ruff.toml", "**/pyproject.toml"]
 #
 # [check.tests]
 # run = ["cargo", "test", "-q"]
@@ -56,10 +57,17 @@ pub fn init(start: &Path) -> Result<Vec<String>, NoVerdict> {
         .into());
     }
     let corpus = format!("{FOLDER}/corpus");
+    // Everything has to be new: another process may do the same at this moment.
+    let write = |path: &str, text: &str| {
+        let mut file = OpenOptions::new();
+        let mut file = file.write(true).create_new(true).open(root.join(path))?;
+        file.write_all(text.as_bytes())
+    };
     let create = || -> io::Result<()> {
-        fs::create_dir_all(root.join(&corpus))?;
-        fs::write(root.join(CONFIG), CONFIG_TEXT)?;
-        fs::write(root.join(TABLE), HEADER)
+        fs::create_dir(root.join(FOLDER))?;
+        fs::create_dir(root.join(&corpus))?;
+        write(CONFIG, CONFIG_TEXT)?;
+        write(TABLE, HEADER)
     };
     create().map_err(|e| {
         Message::new(

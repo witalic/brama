@@ -11,26 +11,31 @@ use std::fs;
 use std::io;
 
 use crate::config::{Check, CorpusMode, Format};
-use crate::examples::{self, Example, Placed, Shown, about, blame, folder, judge, unpaired};
+use crate::examples::{self, Example, Fired, Placed, Shown, about, blame, folder, judge, unpaired};
 use crate::glob::Pattern;
 use crate::markers;
 use crate::paths::Roots;
 use crate::repo::{CONFIG, Repo};
 use crate::report::{Code, Message, NoVerdict};
 use crate::runner::{Job, Trouble, Which};
-use crate::tree::{Links, Refused, Tree};
+use crate::tree::{Left, Links, Refused, Tree};
 
 /// Reads the examples of a check. A check without `examples.toml` has none.
 ///
 /// # Errors
 ///
-/// B009 if the description cannot be read.
+/// B009 if the description cannot be read, or if it or an example lies behind a link.
 pub fn load(repo: &Repo, name: &str, check: &Check) -> Result<Vec<Example>, NoVerdict> {
     if check.format == Format::Exit {
         return Ok(Vec::new());
     }
-    repo.read_parsed(&format!("{}/examples.toml", folder(name)), examples::parse)
-        .map(Option::unwrap_or_default)
+    let examples = repo
+        .read_parsed(&format!("{}/examples.toml", folder(name)), examples::parse)?
+        .unwrap_or_default();
+    for example in &examples {
+        repo.require_plain(&format!("{}/{}", folder(name), example.file))?;
+    }
+    Ok(examples)
 }
 
 /// What the check needs from the repository for its corpus.
@@ -67,8 +72,10 @@ impl<'a> Environment<'a> {
 #[derive(Debug, Default)]
 pub struct Proof {
     pub problems: Vec<Message>,
-    /// For each declared rule, the number of examples that expect it and on which it fired.
-    pub rules: BTreeMap<String, usize>,
+    /// What the owner has to know and what does not change the verdict.
+    pub notes: Vec<Message>,
+    /// For each declared rule, the examples that expect it and on which it fired.
+    pub rules: BTreeMap<String, Fired>,
     /// The number of clean examples that held the border of a pair that fired.
     pub clean: usize,
     /// Whether the environment was assembled. `None` when there was nothing to assemble it
@@ -117,7 +124,7 @@ pub fn run(
     let mut fired = BTreeSet::new();
     let mut clean = BTreeSet::new();
     for group in runs {
-        match run_group(repo, job, group, environment, &mut proof.runs)? {
+        match run_group(repo, job, group, environment, &mut proof)? {
             Ok((problems, shown)) => {
                 proof.assembled = Some(true);
                 proof.problems.extend(problems);
@@ -130,8 +137,10 @@ pub fn run(
                     return Ok(proof);
                 };
                 proof.problems.extend(shown.problems);
-                for (rule, n) in shown.rules {
-                    *proof.rules.entry(rule).or_default() += n;
+                for (rule, fired) in shown.rules {
+                    let sum = proof.rules.entry(rule).or_default();
+                    sum.examples += fired.examples;
+                    sum.counted += fired.counted;
                 }
                 fired.extend(shown.fired);
                 clean.extend(shown.clean);
@@ -180,8 +189,36 @@ fn read_example(repo: &Repo, job: &Job, example: &Example) -> Result<Vec<u8>, Bo
 /// the tool did not finish its work.
 type Group = (Vec<Message>, Option<Shown>);
 
-/// Assembles a tree with these examples and runs the tool in it once.
+/// Makes a tree for these examples, runs the tool in it once and removes the tree.
 fn run_group(
+    repo: &Repo,
+    job: &Job,
+    group: &[(&Placed, &Vec<u8>)],
+    environment: &Environment,
+    proof: &mut Proof,
+) -> Result<Result<Group, Box<Message>>, NoVerdict> {
+    let mut tree = match Tree::new() {
+        Ok(tree) => tree,
+        Err(reason) => {
+            return Ok(Err(not_assembled(
+                job.name,
+                &Refused {
+                    path: "the temporary folder".into(),
+                    reason,
+                },
+            )));
+        }
+    };
+    let result = run_in(&mut tree, repo, job, group, environment, &mut proof.runs)?;
+    if let Err(left) = tree.remove() {
+        proof.notes.push(stays(job.name, &left));
+    }
+    Ok(result)
+}
+
+/// Fills the tree with these examples and what they need, and runs the tool in it once.
+fn run_in(
+    tree: &mut Tree,
     repo: &Repo,
     job: &Job,
     group: &[(&Placed, &Vec<u8>)],
@@ -190,21 +227,8 @@ fn run_group(
 ) -> Result<Result<Group, Box<Message>>, NoVerdict> {
     let mut problems = Vec::new();
     let mut there: Vec<Placed> = Vec::new();
-    let mut assemble = || -> Result<Tree, Box<Message>> {
-        let refused = |refused: Refused| {
-            let reason = format!(
-                "the corpus environment cannot be assembled: {}",
-                refused.reason
-            );
-            no_environment(job.name, &refused.path, &reason)
-        };
-        let temporary = |reason| {
-            refused(Refused {
-                path: "the temporary folder".into(),
-                reason,
-            })
-        };
-        let mut tree = Tree::new().map_err(temporary)?;
+    let mut assemble = || -> Result<(), Box<Message>> {
+        let refused = |refused: Refused| not_assembled(job.name, &refused);
         let links = match job.check.corpus {
             CorpusMode::Sparse => Links::Follow,
             CorpusMode::Full => Links::Keep,
@@ -243,17 +267,12 @@ fn run_group(
                 }
             }
         }
-        if let Some(report) = &job.check.report {
-            tree.make_room(report).map_err(temporary)?;
-        }
         tree.link(&repo.root, &job.check.corpus_link)
-            .map_err(refused)?;
-        Ok(tree)
+            .map_err(refused)
     };
-    let tree = match assemble() {
-        Ok(tree) => tree,
-        Err(problem) => return Ok(Err(problem)),
-    };
+    if let Err(problem) = assemble() {
+        return Ok(Err(problem));
+    }
     if there.is_empty() {
         return Ok(Ok((problems, Some(Shown::default()))));
     }
@@ -286,6 +305,29 @@ fn run_group(
         Err(trouble) => problems.push(job.explain(Which::Corpus, trouble)),
     }
     Ok(Ok((problems, None)))
+}
+
+/// B103: the gate does not remove a tree with a link in it. It could reach the real files.
+fn stays(name: &str, left: &Left) -> Message {
+    Message::new(
+        Code::B103,
+        format!(
+            "the temporary tree {} stays: the link {} cannot be removed: {}",
+            left.tree.display(),
+            left.link.strip_prefix(&left.tree).unwrap_or(&left.link).display(),
+            left.reason
+        ),
+        "remove the link by itself first, and only then the tree: a tool that follows the link deletes the real files",
+    )
+    .check(name)
+}
+
+fn not_assembled(name: &str, refused: &Refused) -> Box<Message> {
+    let reason = format!(
+        "the corpus environment cannot be assembled: {}",
+        refused.reason
+    );
+    no_environment(name, &refused.path, &reason)
 }
 
 fn no_environment(name: &str, path: &str, reason: &str) -> Box<Message> {

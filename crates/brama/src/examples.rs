@@ -218,14 +218,23 @@ fn folder_and_extension(path: &str) -> (&str, Option<&str>) {
     (folder, extension)
 }
 
+/// How many examples a rule fired on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Fired {
+    pub examples: usize,
+    /// Of them, those where it fired at `fail_on` or above. Without such an example nobody
+    /// has seen that the rule can make a verdict red.
+    pub counted: usize,
+}
+
 /// What one run of the tool showed about the examples in its tree.
 #[derive(Debug, Default)]
 pub struct Shown {
     pub problems: Vec<Message>,
     /// The bad examples on which every expected rule fired, by name.
     pub fired: BTreeSet<String>,
-    /// For each declared rule, the number of examples that expect it and on which it fired.
-    pub rules: BTreeMap<String, usize>,
+    /// For each declared rule, the examples that expect it and on which it fired.
+    pub rules: BTreeMap<String, Fired>,
     /// The clean examples without a problem, by name.
     pub clean: BTreeSet<String>,
 }
@@ -240,7 +249,8 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
             .iter()
             .filter(|finding| finding.file.as_deref() == Some(place))
             .collect();
-        let rules = first_lines(here.iter().copied());
+        let violations = || here.iter().copied().filter(|finding| finding.violation);
+        let rules = first_lines(violations());
         let failure = here
             .iter()
             .find(|finding| check.failure_rules.contains(&finding.rule));
@@ -257,7 +267,11 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
         let before = shown.problems.len();
         for rule in &example.expect {
             if rules.contains_key(rule.as_str()) {
-                *shown.rules.entry(rule.clone()).or_default() += 1;
+                let fired = shown.rules.entry(rule.clone()).or_default();
+                fired.examples += 1;
+                let counts =
+                    |finding: &Finding| finding.rule == *rule && finding.level >= check.fail_on;
+                fired.counted += usize::from(violations().any(counts));
             } else {
                 shown.problems.push(
                     about(
@@ -287,8 +301,10 @@ pub fn judge(name: &str, check: &Check, placed: &[Placed], findings: &[Finding])
             }
         }
         if example.is_clean() {
+            // A violation of a declared rule has its message already.
             let errors = here.iter().copied().filter(|finding| {
-                finding.level == Level::Error && !check.rules.contains(&finding.rule)
+                let named = finding.violation && check.rules.contains(&finding.rule);
+                finding.level == Level::Error && !named
             });
             for (rule, line) in first_lines(errors) {
                 shown.problems.push(
@@ -435,6 +451,7 @@ expect = []
             level,
             message: "m".into(),
             suppressed: false,
+            violation: true,
         }
     }
 
@@ -555,7 +572,13 @@ expect = []
         let shown = judge("c", &check, &placed, &good);
         assert!(shown.problems.is_empty(), "{:?}", shown.problems);
         assert_eq!(shown.fired.len(), 2);
-        assert_eq!(shown.rules.values().copied().collect::<Vec<_>>(), [1, 1]);
+        let fired = |counted| Fired {
+            examples: 1,
+            counted,
+        };
+        // A fired below `fail_on`, which is `warning` here.
+        let rules: Vec<_> = shown.rules.values().copied().collect();
+        assert_eq!(rules, [fired(0), fired(1)]);
         assert_eq!(shown.clean.len(), 1);
         assert!(unpaired("c", &placed, &shown.fired).is_empty());
 
@@ -579,6 +602,32 @@ expect = []
             assert_eq!(short(&shown.problems), [expected]);
             assert_eq!(shown.problems[0].line, Some(3));
         }
+    }
+
+    /// `pass` and the like say that the rule did not fire, whatever their level is.
+    #[test]
+    fn a_result_of_another_kind_proves_nothing() {
+        let examples = parse(EXAMPLES).unwrap();
+        let check = check("");
+        let (placed, _) = place("c", &check, &examples);
+        let other = |rule: &str, file: &str, level: Level| Finding {
+            violation: false,
+            ..finding(rule, file, 3, level)
+        };
+        let clean = ".brama-corpus/c/clean.py";
+        let mut findings = vec![
+            other("A", ".brama-corpus/c/a.py", Level::Error),
+            finding("B", "src/b.py", 1, Level::Error),
+            other("A", clean, Level::Note),
+        ];
+        let shown = judge("c", &check, &placed, &findings);
+        assert_eq!(short(&shown.problems), ["B004 a.py A"]);
+        assert!(!shown.rules.contains_key("A"));
+        assert!(!shown.fired.contains("a.py"));
+        // An error on a clean example is an error, even if it is not a violation.
+        findings.push(other("B", clean, Level::Error));
+        let shown = judge("c", &check, &placed, &findings);
+        assert_eq!(short(&shown.problems), ["B004 a.py A", "B010 clean.py B"]);
     }
 
     #[test]

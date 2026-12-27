@@ -20,7 +20,8 @@ const NO_CODE: &str = "rustc";
 /// Says why the text is not complete output of cargo.
 pub fn parse(text: &str, roots: &Roots) -> Result<Report, String> {
     let mut messages = Vec::new();
-    let mut finished = None;
+    // Whether every build in the output succeeded.
+    let mut finished: Option<bool> = None;
     for (number, line) in text.lines().enumerate() {
         // Build scripts and procedural macros may print lines of their own here.
         if !line.starts_with('{') {
@@ -29,7 +30,16 @@ pub fn parse(text: &str, roots: &Roots) -> Result<Report, String> {
         let mut value: Value = serde_json::from_str(line)
             .map_err(|_| format!("line {} is not JSON from cargo", number + 1))?;
         match value["reason"].as_str() {
-            Some("build-finished") => finished = value["success"].as_bool(),
+            Some("build-finished") => {
+                let success = value["success"].as_bool().ok_or_else(|| {
+                    format!(
+                        "line {}: `build-finished` does not say whether it succeeded",
+                        number + 1
+                    )
+                })?;
+                // A later build that succeeded does not make up for a failed one.
+                finished = Some(finished.unwrap_or(true) && success);
+            }
             Some("compiler-message") => {
                 let message = value["message"].take();
                 if !is_summary(&message) {
@@ -103,6 +113,7 @@ fn read(message: &Value, roots: &Roots) -> Result<Finding, String> {
         },
         message: message["message"].as_str().unwrap_or_default().into(),
         suppressed: false,
+        violation: true,
     })
 }
 
@@ -230,7 +241,29 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_build_of_several_is_a_failure() {
+        let error = message("error", Some("E0308"), "mismatched types", Some("src/z.rs"));
+        let done = |success: bool| json!({"reason": "build-finished", "success": success});
+        for (builds, failed) in [
+            (&[false, true][..], true),
+            (&[true, false], true),
+            (&[true, false, true], true),
+            (&[true, true], false),
+        ] {
+            let mut text = format!("{error}\n");
+            for success in builds {
+                text += &format!("{}\n", done(*success));
+            }
+            let report = parse(&text, &roots()).unwrap();
+            assert_eq!(report.failure.is_some(), failed, "{builds:?}");
+            assert_eq!(report.findings.is_empty(), failed, "{builds:?}");
+        }
+    }
+
+    #[test]
     fn incomplete_output_is_not_a_report() {
+        let odd = "{\"reason\": \"build-finished\"}";
+        assert!(parse(odd, &roots()).unwrap_err().contains("line 1"));
         assert!(parse("", &roots()).unwrap_err().contains("build-finished"));
         assert!(
             parse("{\"reason\": \"comp", &roots())

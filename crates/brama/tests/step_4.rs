@@ -155,16 +155,10 @@ fn linked(place: &str) -> TestRepo {
     repo
 }
 
-/// Runs the gate with its own temporary folder and checks that nothing is left in it.
+/// Runs the gate and checks that nothing is left in the temporary folder.
 fn run_with_temp(repo: &TestRepo) -> Output {
-    let temp = repo.root.join("../temp dir");
-    fs::create_dir_all(&temp).unwrap();
-    let out = repo.brama_with("", &["check"], |command| {
-        for name in ["TMPDIR", "TEMP", "TMP"] {
-            command.env(name, &temp);
-        }
-    });
-    let left: Vec<_> = fs::read_dir(&temp).unwrap().collect();
+    let out = repo.brama(&["check"]);
+    let left: Vec<_> = fs::read_dir(repo.temp()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
     out
 }
@@ -476,14 +470,12 @@ fn the_full_corpus_has_the_whole_project() {
 #[test]
 fn a_report_file_works_in_the_corpus_too() {
     let repo = lint(
-        &["--output", "out/lint.sarif"],
-        "report = 'out/lint.sarif'\nrules = ['R']",
+        &["--output", "{report}"],
+        "rules = ['R']",
         "[[example]]\nfile = 'bad.txt'\nplace = 'src/bad.txt'\nexpect = ['R']\n",
         &[("bad.txt", "@bad(R)\n")],
     );
-    repo.write(".gitignore", "/out/\n");
-    repo.write("out/keep.txt", "");
-    run(&repo).has(0, &["GREEN"]);
+    run_with_temp(&repo).has(0, &["GREEN"]);
 }
 
 /// Question В-Е8. The tool reads only files with one name, so it never reads the clean

@@ -41,9 +41,19 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          cargo test --locked --no-fail-fast 2>&1 | tee test.log
           # Cargo counts a skipped test as passed. Here every tool is installed.
-          if grep '^SKIPPED' test.log; then
+          skipped() { grep 'SKIPPED' "$1"; }
+          # First the search itself: with one thread the word is in the middle of a line.
+          for threads in 1 2; do
+            cargo test --locked -p brama-testkit --test skipping -- \
+              --ignored --test-threads=$threads > skipping.log 2>&1
+            if ! skipped skipping.log; then
+              echo "::error::a skipped test would not be found, threads: $threads"
+              exit 1
+            fi
+          done
+          cargo test --locked --no-fail-fast 2>&1 | tee test.log
+          if skipped test.log; then
             echo "::error::some tests were skipped"
             exit 1
           fi

@@ -3,7 +3,7 @@ version = 1
 
 [[exception]]
 check = "clippy"
-rule = "clippy::len_zero"
+rule = "*"
 file = "src/lib.rs"
 open = 0
 suppressed = 1

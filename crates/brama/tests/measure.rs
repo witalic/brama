@@ -43,6 +43,32 @@ fn measure(repo: &TestRepo) -> Times {
     }
 }
 
+/// The test of step 2 has a limit for an unoptimized build. This one has the limit of the
+/// specification.
+#[test]
+#[ignore = "a measurement: needs an optimized build"]
+fn scenario_42_the_cost_of_twenty_thousand_violations() {
+    if cfg!(debug_assertions) {
+        panic!("run it with --release");
+    }
+    let check = gate::check(BRAMA, "lint", &["src"], "format = 'sarif'");
+    let repo = gate::repo(BRAMA, &[check]);
+    for file in 0..200 {
+        let text: String = (0..100).map(|rule| format!("@bad(R{rule})\n")).collect();
+        repo.write(&format!("src/{file}.txt"), &text);
+    }
+    let mut times: Vec<u64> = (0..RUNS)
+        .map(|_| {
+            let json = repo.brama(&["check", "--json"]).json();
+            assert_eq!(json["problems"].as_array().unwrap().len(), 20_000);
+            json["gate_ms"].as_u64().unwrap()
+        })
+        .collect();
+    times.sort_unstable();
+    println!("scenario 42, 20 000 violations: gate {times:?} ms");
+    assert!(times[RUNS / 2] < 1_000, "{times:?}");
+}
+
 #[test]
 #[ignore = "a measurement: 50 000 files"]
 fn scenarios_17_and_28_fifty_thousand_files() {

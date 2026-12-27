@@ -10,10 +10,11 @@ convert = "builtin:cargo"
 rules = ["clippy::len_zero", "unused_variables"]
 suppressed = "markers"
 # Only at the start of a line: the tests have such marks inside texts.
-markers = ['^\s*#!?\[(?:allow|expect)\((?P<rule>[\w:]+)']
+markers = ['^\s*#!?\[\s*(?:allow|expect)\s*\(', '^\s*#!?\[\s*cfg_attr\s*\(.*\b(?:allow|expect)\s*\(']
 markers_in = ["crates/**/*.rs"]
 # The fake linter is a declared program, so cargo needs its files to read the workspace.
 corpus_context = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", "crates/brama-testkit/src/**/*.rs"]
+watch = ["**/Cargo.toml", "**/clippy.toml", "**/.clippy.toml"]
 corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "-p", "brama", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
 
 [check.tests]

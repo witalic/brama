@@ -10,11 +10,13 @@ use std::fs;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
+use brama_testkit::TempFolder;
+
 const LINTER: &str = env!("CARGO_BIN_EXE_fake-linter");
 
 fn run(name: &str, args: &[&str]) -> (i32, String) {
-    let folder = std::env::temp_dir().join(format!("fake linter {}-{name}", std::process::id()));
-    fs::create_dir_all(folder.join("src")).unwrap();
+    let folder = TempFolder::new(&format!("fake linter {name}"));
+    fs::create_dir(folder.join("src")).unwrap();
     fs::write(folder.join("src/a.txt"), "@bad(R1)\n@quiet(R2,warning)\n").unwrap();
     fs::write(folder.join("src/b.txt"), "@bad(R3)\n").unwrap();
     let output = Command::new(LINTER)
@@ -22,7 +24,6 @@ fn run(name: &str, args: &[&str]) -> (i32, String) {
         .current_dir(&folder)
         .output()
         .unwrap();
-    fs::remove_dir_all(&folder).unwrap();
     (
         output.status.code().unwrap(),
         String::from_utf8(output.stdout).unwrap(),

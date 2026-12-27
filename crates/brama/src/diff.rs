@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::changes::{Change, Class, State, changes};
+use crate::changes::{Change, Class, State, changes, lowered};
 use crate::config::{Config, Format, TextError};
 use crate::examples::{self, folder};
 use crate::glob::Pattern;
@@ -60,8 +60,12 @@ pub fn diff(start: &Path, against: &str) -> Result<Diff, NoVerdict> {
     let exists = old_files.keys().any(|path| in_gate(path));
     let mut old = load(exists, &read_old, &|path, e| in_base(&base, path, e))?;
 
+    repo.require_plain(FOLDER)?;
     let exists = repo.root.join(FOLDER).is_dir();
     let mut new = load(exists, &|path| repo.read(path), &file_error)?;
+    for path in example_files(&new) {
+        repo.require_plain(&path)?;
+    }
     if !old.exists && !new.exists {
         return Err(Message::new(
             Code::B009,
@@ -71,7 +75,8 @@ pub fn diff(start: &Path, against: &str) -> Result<Diff, NoVerdict> {
         .into());
     }
 
-    // Only the files that matter are read: the examples and the declared context.
+    // Only the files that matter are read: the examples, the declared context and the files
+    // with a lower limit.
     let patterns: Vec<&Pattern> = [&old, &new]
         .into_iter()
         .flat_map(|state| state.config.checks.values())
@@ -79,6 +84,7 @@ pub fn diff(start: &Path, against: &str) -> Result<Diff, NoVerdict> {
         .collect();
     let mut wanted = example_files(&old);
     wanted.extend(example_files(&new));
+    wanted.extend(lowered(&old, &new).into_iter().cloned());
     let named = |path: &&String| patterns.iter().any(|pattern| pattern.matches(path));
     if !patterns.is_empty() {
         wanted.extend(old_files.keys().filter(named).cloned());
@@ -99,8 +105,10 @@ pub fn diff(start: &Path, against: &str) -> Result<Diff, NoVerdict> {
     })
 }
 
+/// A commit may have a link or a file with the name of the folder. That is not a gate.
 fn in_gate(path: &str) -> bool {
-    path.split('/').next() == Some(FOLDER)
+    path.strip_prefix(FOLDER)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Reads the gate's own files of one state. A file that is not there is the same as an
@@ -218,6 +226,12 @@ impl Diff {
             .iter()
             .map(|change| name(change).chars().count() + 2)
             .fold(8, usize::max);
+        // The same for the kinds: `limit-lowered-unchanged` is rare and long.
+        let kinds = self
+            .changes
+            .iter()
+            .map(|change| change.kind.name().len())
+            .fold(16, usize::max);
         let mut counts = BTreeMap::new();
         for change in &self.changes {
             let count: &mut usize = counts.entry(change.class).or_default();
@@ -225,7 +239,7 @@ impl Diff {
                 let _ = writeln!(out, "  {}", title(change.class));
             }
             *count += 1;
-            let kind = format!("{:<16}", change.kind.name());
+            let kind = format!("{:<kinds$}", change.kind.name());
             let line = format!("    {:<width$}{kind}  {change}", name(change));
             let _ = writeln!(out, "{}", line.trim_end());
         }

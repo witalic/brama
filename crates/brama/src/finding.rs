@@ -22,6 +22,9 @@ pub struct Finding {
     pub level: Level,
     pub message: String,
     pub suppressed: bool,
+    /// SARIF also has results of other kinds, such as `pass`: the tool says that the rule
+    /// did not fire. Such a result proves nothing in the corpus.
+    pub violation: bool,
 }
 
 /// What a tool said, before the gate drops anything.
@@ -99,6 +102,7 @@ pub fn parse_own(text: &str, roots: &Roots) -> Result<Report, String> {
             level: raw.level.unwrap_or(Level::Warning),
             message: raw.message,
             suppressed: raw.suppressed,
+            violation: true,
         });
     }
     Ok(Report {
@@ -154,6 +158,7 @@ mod tests {
                 level: Level::Error,
                 message: "print found".into(),
                 suppressed: true,
+                violation: true,
             }
         );
         assert_eq!(findings[1].level, Level::Warning);

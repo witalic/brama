@@ -50,6 +50,8 @@ pub enum Code {
     B101,
     /// Findings under `.brama` were dropped.
     B102,
+    /// A temporary tree stays, because a link in it cannot be removed.
+    B103,
 }
 
 /// One message. Fields that do not apply are absent.

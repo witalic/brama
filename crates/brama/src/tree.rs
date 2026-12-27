@@ -31,11 +31,44 @@ pub enum Links {
     Keep,
 }
 
-/// A folder outside the repository. It goes away with the value.
+/// A folder of the gate outside the repository. It goes away with the value.
 #[derive(Debug)]
 pub struct Tree {
     root: PathBuf,
     links: Vec<PathBuf>,
+    /// There is nothing more to remove, or nothing more to try.
+    closed: bool,
+}
+
+/// A tree that stays, because a link in it cannot be removed.
+#[derive(Debug)]
+pub struct Left {
+    pub tree: PathBuf,
+    pub link: PathBuf,
+    pub reason: io::Error,
+}
+
+/// How the name of every temporary folder of the gate starts.
+const PREFIX: &str = "brama-";
+
+/// The temporary folders with the name of the gate, in order. An interrupted run leaves
+/// such a folder, and a run that goes on now has one: the gate cannot tell them apart.
+///
+/// # Errors
+///
+/// The temporary folder of the system cannot be read.
+pub fn temporary() -> io::Result<Vec<PathBuf>> {
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(env::temp_dir())? {
+        let entry = entry?;
+        let named = entry.file_name().to_string_lossy().starts_with(PREFIX);
+        // Another run may remove its folder at this moment.
+        if named && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            folders.push(entry.path());
+        }
+    }
+    folders.sort();
+    Ok(folders)
 }
 
 impl Tree {
@@ -51,12 +84,13 @@ impl Tree {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos());
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = env::temp_dir().join(format!("brama-{:x}-{time:x}-{n}", process::id()));
+        let root = env::temp_dir().join(format!("{PREFIX}{:x}-{time:x}-{n}", process::id()));
         fs::create_dir_all(env::temp_dir())?;
         fs::create_dir(&root)?;
         Ok(Self {
             root,
             links: Vec::new(),
+            closed: false,
         })
     }
 
@@ -108,15 +142,6 @@ impl Tree {
             .write_all(text)
     }
 
-    /// Makes the folder for a file that the tool is going to write.
-    ///
-    /// # Errors
-    ///
-    /// The folder cannot be made.
-    pub fn make_room(&self, file: &str) -> io::Result<()> {
-        make_parent(&self.root.join(file))
-    }
-
     /// Links folders of the repository into the tree. This comes after all the files: a
     /// file written later could go through the link into the repository itself.
     ///
@@ -144,9 +169,9 @@ impl Tree {
                 if link.symlink_metadata().is_ok() {
                     return Err(io::Error::from(io::ErrorKind::AlreadyExists));
                 }
-                link_folder(&target, &link)?;
-                self.links.push(link);
-                Ok(())
+                // First the record: a link that was made only in part has to go too.
+                self.links.push(link.clone());
+                link_folder(&target, &link)
             };
             link().map_err(|reason| Refused {
                 path: folder.clone(),
@@ -157,14 +182,60 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// Removes the tree now, to know whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// Names a link that cannot be removed. The other links are gone, and the rest of the
+    /// tree stays.
+    pub fn remove(mut self) -> Result<(), Left> {
+        self.close()
+    }
+
+    fn close(&mut self) -> Result<(), Left> {
+        if self.closed {
+            return Ok(());
+        }
+        self.closed = true;
+        // The links go first and by themselves, so nothing can reach what they point to. One
+        // that stays does not keep the others.
+        let mut left = None;
+        for link in self.links.drain(..) {
+            if let Err(reason) = remove_link(&link) {
+                left.get_or_insert(Left {
+                    tree: self.root.clone(),
+                    link,
+                    reason,
+                });
+            }
+        }
+        if let Some(left) = left {
+            return Err(left);
+        }
+        // A file that a tool still holds open stays in the temporary folder.
+        let _ = fs::remove_dir_all(&self.root);
+        Ok(())
+    }
+}
+
 impl Drop for Tree {
     fn drop(&mut self) {
-        // The links go first and by themselves, so nothing can reach what they point to.
-        let unlinked = self.links.iter().all(|link| remove_link(link).is_ok());
-        if unlinked {
-            // A file that a tool still holds open stays in the temporary folder.
-            let _ = fs::remove_dir_all(&self.root);
-        }
+        let _ = self.close();
+    }
+}
+
+/// Removes the link itself, never what it points to. A link that is not there any more is
+/// as good as removed. What the tool put in its place is a part of the tree.
+fn remove_link(link: &Path) -> io::Result<()> {
+    let removed = match link.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => unlink(link),
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    };
+    match removed {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
 
@@ -219,23 +290,23 @@ fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn remove_link(link: &Path) -> io::Result<()> {
+fn unlink(link: &Path) -> io::Result<()> {
     fs::remove_file(link)
 }
 
 #[cfg(windows)]
-fn remove_link(link: &Path) -> io::Result<()> {
+fn unlink(link: &Path) -> io::Result<()> {
     fs::remove_dir(link)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brama_testkit::TempFolder;
 
     /// A folder that stands for the repository.
-    fn repo(name: &str) -> PathBuf {
-        let root = env::temp_dir().join(format!("brama tree {}-{name}", process::id()));
-        let _ = fs::remove_dir_all(&root);
+    fn repo() -> TempFolder {
+        let root = TempFolder::new("brama tree");
         fs::create_dir_all(root.join("deps/inner")).unwrap();
         fs::write(root.join("deps/inner/control.txt"), "control").unwrap();
         fs::write(root.join("file.txt"), "file").unwrap();
@@ -243,8 +314,36 @@ mod tests {
     }
 
     #[test]
+    fn links_go_and_what_they_point_to_stays() {
+        let repo = repo();
+        let mut tree = Tree::new().unwrap();
+        let root = tree.root().to_owned();
+        for name in ["one", "two", "three"] {
+            fs::create_dir_all(repo.join(name)).unwrap();
+            fs::write(repo.join(name).join("control.txt"), name).unwrap();
+        }
+        let folders = ["one".into(), "two".into(), "three".into(), "deps".into()];
+        tree.link(&repo, &folders).unwrap();
+        assert!(temporary().unwrap().contains(&root));
+        // A junction of Windows has to be seen as a link.
+        assert!(root.join("one").symlink_metadata().unwrap().is_symlink());
+        // One link is gone already, and the tool has put a folder in place of another.
+        unlink(&root.join("one")).unwrap();
+        unlink(&root.join("two")).unwrap();
+        fs::create_dir(root.join("two")).unwrap();
+        fs::write(root.join("two/of the tool.txt"), "").unwrap();
+        tree.remove().unwrap();
+        assert!(!root.exists());
+        for name in ["one", "two", "three"] {
+            let text = fs::read_to_string(repo.join(name).join("control.txt")).unwrap();
+            assert_eq!(text, name);
+        }
+        assert!(repo.join("deps/inner/control.txt").exists());
+    }
+
+    #[test]
     fn files_are_copied_and_examples_do_not_replace_them() {
-        let repo = repo("copy");
+        let repo = repo();
         let tree = Tree::new().unwrap();
         for links in [Links::Follow, Links::Keep] {
             let files = ["file.txt".into(), "deleted.txt".into(), "deps".into()];
@@ -260,14 +359,13 @@ mod tests {
         let root = tree.root().to_owned();
         drop(tree);
         assert!(!root.exists());
-        fs::remove_dir_all(repo).unwrap();
     }
 
     /// A link to settings outside the context: the tool has to see the settings.
     #[cfg(unix)]
     #[test]
     fn a_link_among_the_settings_brings_its_text() {
-        let repo = repo("follow");
+        let repo = repo();
         fs::create_dir(repo.join("conf")).unwrap();
         std::os::unix::fs::symlink("../file.txt", repo.join("conf/settings")).unwrap();
         std::os::unix::fs::symlink("nowhere", repo.join("conf/broken")).unwrap();
@@ -277,13 +375,11 @@ mod tests {
         assert_eq!(copied, ["conf/settings"]);
         let text = fs::read(tree.root().join("conf/settings")).unwrap();
         assert_eq!(text, b"file");
-        drop(tree);
-        fs::remove_dir_all(repo).unwrap();
     }
 
     #[test]
     fn a_refused_link_names_the_path_and_the_reason() {
-        let repo = repo("refused");
+        let repo = repo();
         let mut tree = Tree::new().unwrap();
         let refuse = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
         let refused = tree.link_with(&repo, &["deps".into()], refuse).unwrap_err();
@@ -302,6 +398,5 @@ mod tests {
         drop(tree);
         assert!(!repo.join("deps/mine.txt").exists());
         assert!(repo.join("deps/inner/control.txt").exists());
-        fs::remove_dir_all(repo).unwrap();
     }
 }

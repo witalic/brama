@@ -25,15 +25,18 @@ use serde_json::{Value, json};
 
 pub const USAGE: &str = "\
 fake-linter [options] <file or folder>...
-fake-linter convert
+fake-linter convert                  turn `--format plain` into the gate's own format
+fake-linter print <file>             print a file
   --format sarif|brama|plain|none    the report (default sarif)
   --paths absolute|relative|based    the form of a path in SARIF (default absolute)
   --level note|warning|error         the level of a mark without one (default error)
   --level-in result|rule|nowhere     where SARIF has the level (default result)
+  --kind <kind>                      the kind of every SARIF result, such as `pass`
   --suppressed report|hide|open      what to do with @quiet (default report)
   --only-name <name>                 read only files with this name
   --with-brama                       read `.brama` too
   --output <file>                    write the report to a file
+  --trace <file>                     add a line with the value of `--output` to the file
   --exit-code <n>                    exit with this code whatever was found
   --corrupt                          print a broken report
   --no-runs                          print SARIF without a single run
@@ -57,10 +60,12 @@ struct Options {
     paths: String,
     level: String,
     level_in: String,
+    kind: Option<String>,
     suppressed: String,
     only_name: Option<String>,
     with_brama: bool,
     output: Option<String>,
+    trace: Option<String>,
     exit_code: Option<u8>,
     corrupt: bool,
     no_runs: bool,
@@ -76,8 +81,14 @@ struct Options {
 ///
 /// Says what is wrong with the arguments or which file could not be read.
 pub fn run(args: &[String]) -> Result<u8, String> {
-    if args.first().is_some_and(|a| a == "convert") {
-        return convert();
+    match args {
+        [mode] if mode == "convert" => return convert(),
+        [mode, file] if mode == "print" => {
+            let text = fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+            print(&text)?;
+            return Ok(0);
+        }
+        _ => {}
     }
     let options = parse(args)?;
     let mut files = Vec::new();
@@ -112,6 +123,13 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if options.no_runs {
         report = json!({"version": "2.1.0", "runs": []}).to_string();
     }
+    if let Some(trace) = &options.trace {
+        let line = format!("{}\n", options.output.as_deref().unwrap_or("-"));
+        let mut file = fs::OpenOptions::new();
+        let file = file.create(true).append(true).open(trace);
+        file.and_then(|mut file| file.write_all(line.as_bytes()))
+            .map_err(|e| format!("{trace}: {e}"))?;
+    }
     match &options.output {
         Some(path) => fs::write(path, report).map_err(|e| format!("{path}: {e}"))?,
         None => print(&report)?,
@@ -125,10 +143,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
         paths: "absolute".into(),
         level: "error".into(),
         level_in: "result".into(),
+        kind: None,
         suppressed: "report".into(),
         only_name: None,
         with_brama: false,
         output: None,
+        trace: None,
         exit_code: None,
         corrupt: false,
         no_runs: false,
@@ -153,10 +173,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--paths" => options.paths = value(&["absolute", "relative", "based"])?,
             "--level" => options.level = value(&["note", "warning", "error"])?,
             "--level-in" => options.level_in = value(&["result", "rule", "nowhere"])?,
+            "--kind" => options.kind = Some(value(&[])?),
             "--suppressed" => options.suppressed = value(&["report", "hide", "open"])?,
             "--only-name" => options.only_name = Some(value(&[])?),
             "--with-brama" => options.with_brama = true,
             "--output" => options.output = Some(value(&[])?),
+            "--trace" => options.trace = Some(value(&[])?),
             "--exit-code" => {
                 let code = value(&[])?;
                 options.exit_code = Some(code.parse().map_err(|e| format!("{code}: {e}"))?);
@@ -369,6 +391,9 @@ fn sarif(findings: &[Finding], options: &Options) -> Result<String, String> {
             });
             if options.level_in == "result" {
                 value["level"] = json!(f.level);
+            }
+            if let Some(kind) = &options.kind {
+                value["kind"] = json!(kind);
             }
             if let Some(file) = &f.file {
                 let location = match options.paths.as_str() {

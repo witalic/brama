@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::TestRepo;
+use crate::{TestRepo, link_folder};
 
 /// The template repository in `testbed/`.
 #[must_use]
@@ -136,25 +136,7 @@ pub fn copy_template(from: &Path, to: &Path) {
 /// `testbed/node_modules` is not there: call `add_eslint` first.
 pub fn link_packages(repo: &TestRepo) -> Result<(), String> {
     let packages = testbed().join("node_modules").canonicalize().unwrap();
-    let link = repo.root.join("node_modules");
-    #[cfg(unix)]
-    return std::os::unix::fs::symlink(packages, link).map_err(|e| e.to_string());
-    // `mklink` is a part of `cmd` and does not take the long form of a path.
-    #[cfg(windows)]
-    {
-        let packages = packages.to_str().unwrap().trim_start_matches(r"\\?\");
-        let output = Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(packages)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().into())
-        }
-    }
+    link_folder(&packages, &repo.root.join("node_modules"))
 }
 
 /// Whether `cargo clippy` can run.

@@ -515,6 +515,7 @@ mod tests {
             level: Level::Error,
             message: String::new(),
             suppressed,
+            violation: true,
         }
     }
 
@@ -652,6 +653,34 @@ mod tests {
         );
         assert!(new.checked_text(&config).is_ok());
         assert!(table(&[("c", "A", 0, 1)]).checked_text(&config).is_err());
+    }
+
+    /// `brama accept` writes only what the next run can read. Here the entries are there
+    /// already, whatever way they came.
+    #[test]
+    fn a_table_with_an_entry_for_a_failure_is_not_written() {
+        let config = Config::parse(
+            "version = 1
+[check.lint]
+run = ['x']
+format = 'sarif'
+failure_rules = ['broken']
+[check.tests]
+run = ['x']
+format = 'exit'
+",
+        )
+        .unwrap();
+        let good = ("lint", "A", 1, 0);
+        assert!(table(&[good]).checked_text(&config).is_ok());
+        for (bad, part) in [
+            (("lint", "broken", 1, 0), "`failure_rules`"),
+            (("lint", "broken", 0, 1), "`failure_rules`"),
+            (("tests", "tests", 1, 0), "format = \"exit\""),
+        ] {
+            let error = table(&[good, bad]).checked_text(&config).unwrap_err();
+            assert!(error.text.contains(part), "{bad:?}: {}", error.text);
+        }
     }
 
     #[test]

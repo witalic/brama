@@ -66,6 +66,7 @@ pub fn check(
         }
         if let Some((_, proof)) = corpus {
             verdict.problems(proof.problems);
+            verdict.notes(proof.notes);
         }
         verdict.checks.push(CheckSummary {
             name: job.name.into(),

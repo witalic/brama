@@ -1,12 +1,3 @@
 [[example]]
 file = "console.js"
 expect = ["no-console"]
-
-[[example]]
-file = "lines_301.js"
-expect = ["max-lines"]
-
-[[example]]
-file = "lines_300.js"
-pair = "lines_301.js"
-expect = []

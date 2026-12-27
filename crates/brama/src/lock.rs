@@ -107,11 +107,11 @@ fn again<T>(tries: u32, mut action: impl FnMut() -> io::Result<T>) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brama_testkit::TempFolder;
 
     #[test]
     fn one_holder_at_a_time() {
-        let folder = std::env::temp_dir().join(format!("brama lock {}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
+        let folder = TempFolder::new("brama lock");
         let target = folder.join("table.toml");
         let path = folder.join("table.toml.lock");
 
@@ -128,6 +128,5 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "two");
         assert!(!path.exists());
         assert!(Lock::take(&folder.join("no/table.toml")).is_err());
-        fs::remove_dir_all(folder).unwrap();
     }
 }

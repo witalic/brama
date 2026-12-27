@@ -33,6 +33,12 @@ impl TextError {
     }
 }
 
+/// Stands in a command in place of the path of the report. Each run gets a new file.
+pub const REPORT: &str = "{report}";
+
+/// The field that an earlier version of the specification had.
+const REPORT_FIELD: &str = "`report` is not a field any more: put `{report}` in the command in place of the path, and each run writes to a new file of its own";
+
 #[derive(Debug, Default)]
 pub struct Config {
     pub checks: BTreeMap<String, Check>,
@@ -81,7 +87,6 @@ pub enum Converter {
 pub struct Check {
     pub run: Vec<String>,
     pub format: Format,
-    pub report: Option<String>,
     pub convert: Option<Converter>,
     pub fail_on: Level,
     pub rules: BTreeSet<String>,
@@ -112,7 +117,6 @@ struct RawConfig {
 struct RawCheck {
     run: Vec<String>,
     format: Format,
-    report: Option<String>,
     convert: Option<RawConverter>,
     fail_on: Option<Level>,
     rules: Option<Vec<String>>,
@@ -142,7 +146,12 @@ impl Config {
     ///
     /// The text is not a valid configuration.
     pub fn parse(text: &str) -> Result<Self, TextError> {
-        let raw: RawConfig = parse_toml(text)?;
+        let raw: RawConfig = parse_toml(text).map_err(|mut error: TextError| {
+            if error.text.starts_with("unknown field `report`") {
+                error.text = REPORT_FIELD.into();
+            }
+            error
+        })?;
         if *raw.version.get_ref() != 1 {
             return Err(TextError::at(
                 line_of(text, raw.version.span().start),
@@ -170,6 +179,12 @@ impl Check {
         self.watch.iter().chain(&self.corpus_context)
     }
 
+    /// Whether the commands write the report to a file and not to the standard output.
+    #[must_use]
+    pub fn reports_to_file(&self) -> bool {
+        names_report(&self.run)
+    }
+
     fn from_raw(raw: RawCheck) -> Result<Self, String> {
         command("run", &raw.run)?;
         if raw.format == Format::Exit {
@@ -193,8 +208,19 @@ impl Check {
                 ));
             }
         };
-        if let Some(report) = &raw.report {
-            paths::check_declared(report).map_err(|e| format!("`report`: {e}"))?;
+        for (name, other) in [
+            ("run_unsuppressed", &raw.run_unsuppressed),
+            ("corpus_run", &raw.corpus_run),
+        ] {
+            let Some(other) = other else { continue };
+            let (with, without) = match (names_report(&raw.run), names_report(other)) {
+                (true, false) => ("run", name),
+                (false, true) => (name, "run"),
+                _ => continue,
+            };
+            return Err(format!(
+                "`{REPORT}` is in `{with}` and not in `{without}`: every command of a check has to write its report in the same way"
+            ));
         }
 
         let rules = rule_set("rules", raw.rules)?;
@@ -288,7 +314,6 @@ impl Check {
         Ok(Self {
             run: raw.run,
             format: raw.format,
-            report: raw.report,
             convert,
             fail_on: raw.fail_on.unwrap_or(Level::Warning),
             rules,
@@ -311,7 +336,6 @@ impl Check {
 /// A check with `format = "exit"` has one rule, the check itself, and nothing to count.
 fn only_run(raw: &RawCheck) -> Result<(), String> {
     for (name, given) in [
-        ("report", raw.report.is_some()),
         ("convert", raw.convert.is_some()),
         ("fail_on", raw.fail_on.is_some()),
         ("rules", raw.rules.is_some()),
@@ -356,6 +380,10 @@ fn check_name(name: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn names_report(command: &[String]) -> bool {
+    command.iter().any(|arg| arg.contains(REPORT))
 }
 
 fn command(field: &str, args: &[String]) -> Result<(), String> {
@@ -411,46 +439,8 @@ mod tests {
 
     #[test]
     fn reads_the_example_from_the_specification() {
-        let config = Config::parse(
-            r##"
-version = 1
-
-[check.ruff]
-run = ["ruff", "check", "--output-format", "sarif", "."]
-format = "sarif"
-fail_on = "warning"
-rules = ["F401", "T201"]
-suppressed = "rerun"
-run_unsuppressed = ["ruff", "check", "--ignore-noqa", "--output-format", "sarif", "."]
-failure_rules = ["invalid-syntax"]
-corpus_context = ["ruff.toml"]
-
-[check.eslint]
-run = ["npx", "eslint", "-f", "@microsoft/eslint-formatter-sarif", "src"]
-format = "sarif"
-rules = ["no-console"]
-suppressed = "reported"
-corpus_context = ["eslint.config.mjs", "package.json"]
-corpus_link = ["node_modules"]
-
-[check.clippy]
-run = ["cargo", "clippy", "--message-format=json", "-q", "--", "-W", "clippy::correctness"]
-format = "brama"
-convert = "builtin:cargo"
-rules = ["clippy::len_zero"]
-suppressed = "markers"
-markers = ['#!?\[allow\((?P<rule>clippy::\w+)\)\]']
-markers_in = ["**/*.rs"]
-corpus_context = ["Cargo.toml", "Cargo.lock"]
-corpus_run = ["cargo", "clippy", "--message-format=json", "-q", "--target-dir", "{repo}/target/brama-corpus", "--", "-W", "clippy::correctness"]
-
-[check.tests]
-run = ["cargo", "test", "-q"]
-format = "exit"
-watch = ["Cargo.toml"]
-"##,
-        )
-        .unwrap();
+        // `tests/testbed.rs` checks that this file is the sample of section 3.
+        let config = Config::parse(include_str!("../../../testbed/.brama/brama.toml")).unwrap();
         let names: Vec<_> = config.checks.keys().map(String::as_str).collect();
         assert_eq!(names, ["clippy", "eslint", "ruff", "tests"]);
         let clippy = &config.checks["clippy"];
@@ -544,7 +534,18 @@ watch = ["Cargo.toml"]
                 "format = \"sarif\"\ncorpus_run = []",
                 "`corpus_run` is empty",
             ),
-            ("format = \"sarif\"\nreport = \"../x\"", "`report`"),
+            (
+                "format = \"sarif\"\nreport = \"out/x\"",
+                "put `{report}` in the command",
+            ),
+            (
+                "format = \"exit\"\nreport = \"out/x\"",
+                "put `{report}` in the command",
+            ),
+            (
+                "format = \"sarif\"\ncorpus_run = [\"x\", \"{report}\"]",
+                "`{report}` is in `corpus_run` and not in `run`",
+            ),
             (
                 "format = \"sarif\"\nrules = [\"R\"]\nunproven = [\"R\"]",
                 "both",
@@ -570,6 +571,26 @@ watch = ["Cargo.toml"]
                 .text
                 .contains("`run` is empty")
         );
+        let commands = |others: &str| {
+            format!(
+                "version = 1\n[check.a]\nrun = ['x', '--to={{report}}']\nformat = 'sarif'\n{others}"
+            )
+        };
+        for (others, part) in [
+            (
+                "corpus_run = ['x']",
+                "`{report}` is in `run` and not in `corpus_run`",
+            ),
+            (
+                "suppressed = 'rerun'\nrun_unsuppressed = ['x']",
+                "`{report}` is in `run` and not in `run_unsuppressed`",
+            ),
+        ] {
+            let e = error(&commands(others));
+            assert!(e.text.contains(part), "{}", e.text);
+        }
+        let config = Config::parse(&commands("corpus_run = ['y', '{report}']")).unwrap();
+        assert!(config.checks["a"].reports_to_file());
         for name in ["\"../x\"", "\"a b\"", "\".a\"", "\"\""] {
             let e = error(&format!(
                 "version = 1\n[check.{name}]\nrun = [\"x\"]\nformat = \"exit\""

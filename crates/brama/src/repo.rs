@@ -21,6 +21,8 @@ use crate::table::Table;
 pub const FOLDER: &str = ".brama";
 pub const CONFIG: &str = ".brama/brama.toml";
 pub const TABLE: &str = ".brama/exceptions.toml";
+/// Guards the table while `brama accept` writes it.
+pub const LOCK: &str = ".brama/exceptions.toml.lock";
 
 #[derive(Debug)]
 pub struct Repo {
@@ -37,13 +39,18 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// B012 outside a git repository, B009 if this repository has no `.brama` at its root.
+    /// B012 outside a git repository, B009 if this repository has no `.brama` at its root or
+    /// has a link there.
     pub fn find(start: &Path) -> Result<Self, NoVerdict> {
-        let root = git_root(start)?;
-        if root.join(FOLDER).is_dir() {
-            return Ok(Self::at(root));
+        let repo = Self::at(git_root(start)?);
+        repo.require_plain(FOLDER)?;
+        if repo.root.join(FOLDER).is_dir() {
+            return Ok(repo);
         }
-        let misplaced = start
+        // The way to `start` may go through links, so both paths take their real form.
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        let root = real(&repo.root);
+        let misplaced = real(start)
             .ancestors()
             .take_while(|folder| *folder != root)
             .any(|folder| folder.join(FOLDER).is_dir());
@@ -178,8 +185,9 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// B009 if it cannot be read.
+    /// B009 if it cannot be read, or lies behind a link.
     pub fn read(&self, path: &str) -> Result<Option<String>, NoVerdict> {
+        self.require_plain(path)?;
         match std::fs::read_to_string(self.root.join(path)) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -192,6 +200,31 @@ impl Repo {
             )),
         }
     }
+
+    /// Checks that no part of the way from the root to one of the gate's own files is a
+    /// link. Behind a link lies the gate of another project, and `brama accept` would write
+    /// there. A junction of Windows is a link too. What does not exist is no link.
+    ///
+    /// # Errors
+    ///
+    /// B009 with the link.
+    pub fn require_plain(&self, path: &str) -> Result<(), NoVerdict> {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([path.len()]) {
+            let part = &path[..end];
+            let link = self.root.join(part).symlink_metadata();
+            if link.is_ok_and(|meta| meta.is_symlink()) {
+                return Err(Message::new(
+                    Code::B009,
+                    "this is a link, and the gate keeps its own files only in ordinary folders and files",
+                    "put the real folder or file here: behind a link lies the gate of another project",
+                )
+                .place(Some(part), None)
+                .into());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn file_error(file: &str, error: TextError) -> NoVerdict {
@@ -200,18 +233,37 @@ pub(crate) fn file_error(file: &str, error: TextError) -> NoVerdict {
         .into()
 }
 
-/// The root of the git work tree that holds `start`.
+/// The root of the git work tree that holds `start`, by the real path that git names. The
+/// way to `start` may go through a link in another repository, so counting the folders above
+/// it would lead there.
 ///
 /// # Errors
 ///
 /// B012 outside a git repository.
 pub fn git_root(start: &Path) -> Result<PathBuf, NoVerdict> {
-    // `--show-cdup` is relative, so the result keeps the form of the path in `start`.
-    let up = git(start, ["rev-parse", "--show-cdup"])?;
-    let depth = up.trim().split('/').filter(|s| *s == "..").count();
-    let root = start.ancestors().nth(depth).unwrap_or(start);
-    Ok(root.into())
+    let output = run_git(start, ["rev-parse", "--show-toplevel"], None)?;
+    if !output.status.success() {
+        return Err(refused(&output, NOT_A_TREE));
+    }
+    let line = output.stdout.strip_suffix(b"\n");
+    Ok(from_git(line.unwrap_or(&output.stdout)))
 }
+
+#[cfg(unix)]
+fn from_git(path: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    OsStr::from_bytes(path).into()
+}
+
+/// Git writes `/` between folders on Windows too, and a program that starts in such a
+/// folder may not expect that.
+#[cfg(windows)]
+fn from_git(path: &[u8]) -> PathBuf {
+    String::from_utf8_lossy(path).replace('/', "\\").into()
+}
+
+const NOT_A_TREE: &str = "this is not a git work tree";
 
 /// Splits what `git ls-files -z` prints.
 fn list(text: &str) -> BTreeSet<String> {
@@ -221,21 +273,6 @@ fn list(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether git ignores the file. A file that git tracks is not ignored, whatever
-/// `.gitignore` says.
-///
-/// # Errors
-///
-/// B012 if git cannot answer.
-pub fn is_ignored(root: &Path, path: &str) -> Result<bool, NoVerdict> {
-    let output = run_git(root, ["check-ignore", "-q", "--", path], None)?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(refused(&output, "git cannot say whether a file is ignored")),
-    }
-}
-
 /// Asks `git` about the work tree that holds `folder`.
 fn git<S: AsRef<OsStr>>(
     folder: &Path,
@@ -243,7 +280,7 @@ fn git<S: AsRef<OsStr>>(
 ) -> Result<String, NoVerdict> {
     let output = run_git(folder, args, None)?;
     if !output.status.success() {
-        return Err(refused(&output, "this is not a git work tree"));
+        return Err(refused(&output, NOT_A_TREE));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

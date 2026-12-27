@@ -12,14 +12,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::cargo;
-use crate::config::{Check, Converter, Format};
+use crate::config::{Check, Converter, Format, REPORT};
 use crate::examples::folder;
 use crate::finding::{self, Finding, Report, Said};
 use crate::paths::Roots;
 use crate::process::{Exit, Finished, Program, shown};
-use crate::repo::{CONFIG, Repo, is_ignored};
+use crate::repo::{CONFIG, Repo};
 use crate::report::{Code, Message, NoVerdict};
 use crate::sarif;
+use crate::tree::Tree;
 
 /// A check whose commands were found.
 #[derive(Debug)]
@@ -79,7 +80,7 @@ impl<'a> Job<'a> {
     ///
     /// # Errors
     ///
-    /// B012 for a missing command, B009 for a report that git does not ignore.
+    /// B012 for a missing command.
     pub fn prepare(
         repo: &Repo,
         name: &'a str,
@@ -100,9 +101,6 @@ impl<'a> Job<'a> {
                 shown: shown(command),
             })
         };
-        if let Some(report) = &check.report {
-            require_ignored(repo, name, report)?;
-        }
         Ok(Self {
             name,
             check,
@@ -140,20 +138,24 @@ impl<'a> Job<'a> {
     ///
     /// B012 if the system refuses to start a command.
     pub fn run(&self, which: Which, folder: &Path, roots: &Roots) -> Result<Ran, NoVerdict> {
-        if let Some(report) = &self.check.report
-            && let Err(e) = remove_old(&folder.join(report))
-        {
-            return Ok(Ran {
-                answer: Err(Trouble::Unreadable(format!(
-                    "the old {report} cannot be removed: {e}"
-                ))),
-                exit: Exit::Code(0),
-                time: Duration::ZERO,
-            });
-        }
-        let done = self.start(self.step(which), folder, None)?;
+        // Every run of a command has a folder of its own for the report, so it reads neither
+        // an old report nor the one of another process. The folder goes away with the value.
+        let own = match self.check.reports_to_file().then(Tree::new).transpose() {
+            Ok(own) => own,
+            Err(e) => {
+                return Ok(Ran {
+                    answer: Err(Trouble::Unreadable(format!(
+                        "there is no temporary folder for it: {e}"
+                    ))),
+                    exit: Exit::Code(0),
+                    time: Duration::ZERO,
+                });
+            }
+        };
+        let report = own.as_ref().map(|own| own.root().join("report"));
+        let done = self.start(self.step(which), folder, report.as_deref(), None)?;
         let mut time = done.time;
-        let answer = self.answer(&done, folder, roots, &mut time)?;
+        let answer = self.answer(&done, folder, report.as_deref(), roots, &mut time)?;
         Ok(Ran {
             answer,
             exit: done.exit,
@@ -165,6 +167,7 @@ impl<'a> Job<'a> {
         &self,
         done: &Finished,
         folder: &Path,
+        report: Option<&Path>,
         roots: &Roots,
         time: &mut Duration,
     ) -> Result<Result<Vec<Finding>, Trouble>, NoVerdict> {
@@ -183,11 +186,20 @@ impl<'a> Job<'a> {
 
         let written;
         let mut output = &done.output;
-        if let Some(report) = &self.check.report {
-            written = match fs::read(folder.join(report)) {
+        if let Some(report) = report {
+            written = match fs::read(report) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && !done.exit.success() => Vec::new(),
-                Err(e) => return Ok(Err(Trouble::Unreadable(format!("{report}: {e}")))),
+                Err(e) => {
+                    let reason = if e.kind() == io::ErrorKind::NotFound {
+                        "the command did not create it".into()
+                    } else {
+                        e.to_string()
+                    };
+                    return Ok(Err(Trouble::Unreadable(format!(
+                        "the file in place of `{REPORT}`: {reason} ({})",
+                        done.exit
+                    ))));
+                }
             };
             output = &written;
         }
@@ -197,7 +209,7 @@ impl<'a> Job<'a> {
         }
         let converted;
         if let Some(convert) = &self.convert {
-            converted = self.start(convert, folder, Some(output))?;
+            converted = self.start(convert, folder, None, Some(output))?;
             *time += converted.time;
             if !converted.exit.success() {
                 return Ok(Err(Trouble::Unreadable(format!(
@@ -225,9 +237,17 @@ impl<'a> Job<'a> {
         &self,
         step: &Step,
         folder: &Path,
+        report: Option<&Path>,
         input: Option<&[u8]>,
     ) -> Result<Finished, NoVerdict> {
-        step.program.run(folder, input).map_err(|e| {
+        let program = match report {
+            Some(report) => {
+                let report = with_slashes(report);
+                &step.program.with_args(|arg| arg.replace(REPORT, &report))
+            }
+            None => &step.program,
+        };
+        program.run(folder, input).map_err(|e| {
             Message::new(
                 Code::B012,
                 format!(
@@ -332,38 +352,19 @@ impl<'a> Job<'a> {
 
 /// Puts the path of the repository in place of `{repo}`.
 fn with_root(command: &[String], root: &Path) -> Vec<String> {
-    let mut root = root.to_string_lossy().into_owned();
-    if cfg!(windows) {
-        root = root.replace('\\', "/");
-    }
+    let root = with_slashes(root);
     command
         .iter()
         .map(|arg| arg.replace("{repo}", &root))
         .collect()
 }
 
-/// The gate removes the old report before each run. Only a file that git ignores is sure
-/// not to be somebody's work.
-fn require_ignored(repo: &Repo, name: &str, report: &str) -> Result<(), NoVerdict> {
-    if is_ignored(&repo.root, report)? {
-        return Ok(());
-    }
-    Err(Message::new(
-        Code::B009,
-        format!(
-            "[check.{name}] `report`: git does not ignore {report}, and the gate removes this file before each run"
-        ),
-        format!("add {report} to .gitignore, or name a file that git ignores"),
-    )
-    .check(name)
-    .place(Some(CONFIG), None)
-    .into())
-}
-
-/// A report of an earlier run must not pass for a new one.
-fn remove_old(report: &Path) -> io::Result<()> {
-    match fs::remove_file(report) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+/// A path for an argument of a command. It has `/` on Windows too.
+fn with_slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
     }
 }
