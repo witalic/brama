@@ -15,17 +15,59 @@ notices.
 
 ## Status
 
-**Design stage. There is no code yet.** The documents are written first and reviewed by an independent
-reviewer; the code will follow them.
+**A prototype of the first stage. Nothing is released yet, and the behaviour may still change.**
+
+The documents were written first and reviewed independently. The prototype was then written from them by a
+coding agent and reviewed step by step; it lives in the branch `prototype-1`. Its purpose is to test the
+description on real code. It has not been tried on a real project yet: that is the next step.
 
 Implementation is planned in two stages:
 
 1. running the project's checks, the corpus of bad examples, the exceptions table and a report of how well
-   each rule is protected;
-2. signing the state of protected files.
+   each rule is protected — **the prototype covers this stage**;
+2. signing the state of protected files — **designed, not written**.
 
 Without the second stage the gate protects only against an agent that does not touch the gate's own files.
-The foundation says so plainly, and so does this page.
+The foundation says so plainly, and so does this page. Until then `brama diff` shows the owner what changed
+in those files.
+
+## Trying the prototype
+
+You need Rust (stable) and git. The checks themselves are your project's own tools.
+
+```
+cargo build --release
+target/release/brama --help
+```
+
+| Command | What it does |
+|---|---|
+| `brama init` | creates `.brama` with an example configuration |
+| `brama check` | runs every check and the corpus, prints the verdict |
+| `brama accept` | brings the exceptions table to the actual state |
+| `brama status` | reports how well each rule is protected |
+| `brama diff --against <commit>` | shows what changed in the files of the gate |
+
+Two working configurations are in this repository: its own gate in [.brama](.brama) and the test repository
+in [testbed](testbed), which uses ruff, ESLint, clippy and `cargo test`. The full behaviour is in the
+[first-stage description](docs/stage-1.md).
+
+## What is in the repository
+
+| Path | What it is |
+|---|---|
+| `crates/brama` | the `brama` command |
+| `crates/brama-testkit` | a fake linter and helpers for the tests |
+| `testbed` | a template of a test repository with real tools |
+| `.brama` | the gate of this repository |
+| `docs` | the documents below |
+
+## How it is built
+
+Brama is built the way it expects to be used. A coding agent writes the code from a written description, two
+independent reviewers check each step, and the owner makes every decision. The task, the developer's notes
+and report, and the reviews are in the repository, as is the record of an incident in which an agent deleted
+the local git history.
 
 ## Documents
 
@@ -39,7 +81,9 @@ updated together with them.
 | Trust model (second stage) | [trust-model.md](docs/trust-model.md) | [trust-model.uk.md](docs/trust-model.uk.md) |
 | Deferred to the second stage | — | [stage-2-backlog.uk.md](docs/stage-2-backlog.uk.md) |
 | Research notes | — | [docs/research](docs/research) |
-| Independent reviews | — | [docs/reviews](docs/reviews) |
+| Independent reviews of the documents and of the prototype | — | [docs/reviews](docs/reviews) |
+| Task for the developer agent, its notes and report | — | [docs/tasks](docs/tasks) |
+| Incidents | — | [docs/incidents](docs/incidents) |
 | Design issues and proposals | — | [Вади та пропозиції](docs/issues-and-proposals.uk.md) |
 
 ## Licence
@@ -72,17 +116,57 @@ Brama — це брама між агентами-розробниками і г
 
 ## Стан
 
-**Етап проєктування. Коду ще немає.** Спершу пишуться документи, їх перевіряє незалежний рецензент, а код
-іде за ними.
+**Прототип першого етапу. Випусків ще немає, поведінка може змінюватись.**
+
+Спершу були написані документи, їх перевірили незалежні рецензенти. Потім за ними агент-розробник написав
+прототип, який перевірявся крок за кроком; він лежить у гілці `prototype-1`. Мета прототипу — перевірити опис
+на справжньому коді. На справжньому проєкті його ще не пробували: це наступний крок.
 
 Реалізація запланована у два етапи:
 
 1. запуск перевірок проєкту, корпус поганих прикладів, таблиця винятків і звіт про те, наскільки захищене
-   кожне правило;
-2. підпис стану захищених файлів.
+   кожне правило — **цей етап охоплює прототип**;
+2. підпис стану захищених файлів — **спроєктовано, не написано**.
 
 Без другого етапу брама захищає лише від агента, який не чіпає її власних файлів. Фундамент каже це прямо,
-і ця сторінка теж.
+і ця сторінка теж. До того `brama diff` показує власникові, що змінилось у цих файлах.
+
+## Як спробувати прототип
+
+Потрібні Rust (стабільний) і git. Самі перевірки — це інструменти вашого проєкту.
+
+```
+cargo build --release
+target/release/brama --help
+```
+
+| Команда | Що робить |
+|---|---|
+| `brama init` | створює `.brama` із прикладом конфігурації |
+| `brama check` | запускає всі перевірки й корпус, друкує вердикт |
+| `brama accept` | приводить таблицю винятків до фактичного стану |
+| `brama status` | показує, наскільки захищене кожне правило |
+| `brama diff --against <коміт>` | показує, що змінилось у файлах брами |
+
+У репозиторії є дві робочі конфігурації: власна брама в [.brama](.brama) і тестовий репозиторій у
+[testbed](testbed) з ruff, ESLint, clippy і `cargo test`. Повна поведінка — в
+[описі першого етапу](docs/stage-1.uk.md).
+
+## Що лежить у репозиторії
+
+| Шлях | Що це |
+|---|---|
+| `crates/brama` | команда `brama` |
+| `crates/brama-testkit` | несправжній лінтер і допоміжний код для тестів |
+| `testbed` | шаблон тестового репозиторію зі справжніми інструментами |
+| `.brama` | брама цього репозиторію |
+| `docs` | документи: таблиця в англійській частині вище |
+
+## Як це будується
+
+Brama будується так, як сама передбачає роботу. Агент-розробник пише код за письмовим описом, два незалежні
+рецензенти перевіряють кожен крок, а всі рішення приймає власник. Завдання, нотатки і звіт розробника та
+рецензії лежать у репозиторії, як і запис про інцидент, коли агент видалив локальну історію git.
 
 ## Обговорення
 
